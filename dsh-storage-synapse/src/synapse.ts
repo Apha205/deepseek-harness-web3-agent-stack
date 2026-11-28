@@ -145,6 +145,61 @@ export const DEFAULT_AUTO_FUND_RUNWAY_DAYS = 30
 
 const WEI_18 = 10n ** 18n
 const INSUFFICIENT_LOCKUP_RE = /InsufficientLockupFunds[\s\S]*?\(\s*0x[0-9a-fA-F]+\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/
+const PERMIT_SIG_ERROR_RE = /EIP2612:\s*invalid signature|ERC2612InvalidSigner|invalid\s+permit\s+signature/i
+
+/** Canonical Calibration / Mainnet addresses used only if `@filoz/synapse-core/chains` omits them. */
+const FALLBACK_CONTRACTS: Record<number, { usdfc: `0x${string}`; filecoinPay: `0x${string}` }> = {
+  314159: {
+    usdfc: '0xb3042734b608a1B16e9e86B374A3f3e389B4cDf0',
+    filecoinPay: '0x09a0fDc2723fAd1A7b8e3e00eE5DF73841df55a0',
+  },
+  314: {
+    usdfc: '0x80B98d3aa09ffff255c3ba4A241111Ff1262F045',
+    filecoinPay: '0x23b1e018F08BB982348b15a86ee926eEBf7F4DAa',
+  },
+}
+
+const ERC20_APPROVE_ABI = [
+  {
+    name: 'allowance',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [
+      { name: 'owner', type: 'address' },
+      { name: 'spender', type: 'address' },
+    ],
+    outputs: [{ name: '', type: 'uint256' }],
+  },
+  {
+    name: 'approve',
+    type: 'function',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'spender', type: 'address' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [{ name: '', type: 'bool' }],
+  },
+] as const
+
+const FILECOIN_PAY_DEPOSIT_ABI = [
+  {
+    name: 'deposit',
+    type: 'function',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'token', type: 'address' },
+      { name: 'to', type: 'address' },
+      { name: 'amount', type: 'uint256' },
+    ],
+    outputs: [],
+  },
+] as const
+
+/** Detect an EIP-2612 USDFC permit signature rejection so funding can fall back to approve + deposit. */
+export function isPermitSignatureError(error: unknown): boolean {
+  return PERMIT_SIG_ERROR_RE.test(collectErrorText(error))
+}
 
 /** Format an 18-decimal token bigint cleanly without trailing fractional zeros. */
 export function formatFixed18(raw: bigint, maxDecimals = 6): string {
@@ -642,10 +697,23 @@ export class FilecoinBackend {
     await this.runLocked(async () => {
       if (needsDeposit) {
         console.log(`[synapse] depositing ${formatFixed18(delta)} USDFC into Filecoin Pay (needsApproval=${needsApproval}, reason=${reason})`)
-        const { depositTx } = await payments.depositUSDFC(synapse, delta)
-        transactionHash = depositTx
-        allowancesUpdated = needsApproval
-        console.log(`[synapse] deposit committed tx=${depositTx}`)
+        try {
+          const { depositTx } = await payments.depositUSDFC(synapse, delta)
+          transactionHash = depositTx
+          allowancesUpdated = needsApproval
+          console.log(`[synapse] deposit committed tx=${depositTx}`)
+        } catch (depositErr: unknown) {
+          if (!isPermitSignatureError(depositErr)) throw depositErr
+          console.log('[synapse] USDFC EIP-2612 permit rejected; falling back to direct ERC-20 approve + Filecoin Pay deposit')
+          transactionHash = await this.depositWithoutPermit(synapse, delta, status.chainId)
+          console.log(`[synapse] direct deposit committed tx=${transactionHash}`)
+          if (needsApproval) {
+            const res = await payments.checkAndSetAllowances(synapse)
+            allowancesUpdated = res.updated
+            allowanceTransactionHash = res.transactionHash
+            console.log(`[synapse] allowances updated=${res.updated} tx=${res.transactionHash ?? '(none)'}`)
+          }
+        }
       } else if (needsApproval) {
         console.log('[synapse] setting Warm Storage operator allowances (deposit already sufficient)')
         const res = await payments.checkAndSetAllowances(synapse)
@@ -676,6 +744,72 @@ export class FilecoinBackend {
       } catch {}
     }
     return result
+  }
+
+  /**
+   * Non-permit USDFC deposit fallback: uses standard ERC-20 `approve` +
+   * `FilecoinPay.deposit(token, to, amount)` via `signTransaction` (zero
+   * EIP-2612 permit / `signTypedData`). Tries `synapse.payments.deposit`
+   * first when exposed, then falls back to direct viem contract writes.
+   */
+  private async depositWithoutPermit(synapse: any, amount: bigint, chainId?: number): Promise<string> {
+    if (typeof synapse?.payments?.deposit === 'function') {
+      try {
+        const res: unknown = await synapse.payments.deposit({ amount })
+        if (typeof res === 'string' && res.startsWith('0x')) {
+          if (typeof synapse?.client?.waitForTransactionReceipt === 'function') {
+            await synapse.client.waitForTransactionReceipt({ hash: res })
+          }
+          return res
+        }
+        if (res && typeof res === 'object') {
+          const tx = res as { hash?: string; wait?: () => Promise<unknown> }
+          if (typeof tx.wait === 'function') await tx.wait()
+          if (typeof tx.hash === 'string' && tx.hash.startsWith('0x')) return tx.hash
+        }
+      } catch (sdkErr: unknown) {
+        if (!isPermitSignatureError(sdkErr)) throw sdkErr
+        console.log('[synapse] synapse.payments.deposit also hit permit error; using direct ERC-20 approve + FilecoinPay.deposit')
+      }
+    }
+
+    const { createPublicClient, createWalletClient, http } = await import('viem')
+    const chains = await import('@filoz/synapse-core/chains')
+    const isMainnet = chainId === 314 || this.opts.networkMode === 'mainnet'
+    const chain: any = isMainnet ? chains.mainnet : chains.calibration
+    const fallback = FALLBACK_CONTRACTS[isMainnet ? 314 : 314159]!
+    const usdfcAddress = (chain?.contracts?.usdfc?.address ?? fallback.usdfc) as `0x${string}`
+    const filecoinPayAddress = (chain?.contracts?.filecoinPay?.address ?? fallback.filecoinPay) as `0x${string}`
+    const account = await this.opts.getAccount()
+    const transport = http(this.opts.rpcUrl)
+    const publicClient = createPublicClient({ chain, transport })
+    const walletClient = createWalletClient({ account, chain, transport })
+
+    const currentAllowance = await publicClient.readContract({
+      address: usdfcAddress,
+      abi: ERC20_APPROVE_ABI,
+      functionName: 'allowance',
+      args: [account.address, filecoinPayAddress],
+    })
+    if (currentAllowance < amount) {
+      const approveHash = await walletClient.writeContract({
+        address: usdfcAddress,
+        abi: ERC20_APPROVE_ABI,
+        functionName: 'approve',
+        args: [filecoinPayAddress, amount],
+      })
+      await publicClient.waitForTransactionReceipt({ hash: approveHash })
+      console.log(`[synapse] direct USDFC approve committed tx=${approveHash}`)
+    }
+
+    const depositHash = await walletClient.writeContract({
+      address: filecoinPayAddress,
+      abi: FILECOIN_PAY_DEPOSIT_ABI,
+      functionName: 'deposit',
+      args: [usdfcAddress, account.address, amount],
+    })
+    await publicClient.waitForTransactionReceipt({ hash: depositHash })
+    return depositHash
   }
 
   /**

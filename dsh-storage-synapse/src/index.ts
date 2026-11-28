@@ -36,6 +36,7 @@ import {
   DEFAULT_AUTO_FUND_RUNWAY_DAYS,
   DEFAULT_MAX_AUTO_FUND_USDFC,
   parseFixed18,
+  preview,
 } from './synapse.ts'
 import type {
   Cid,
@@ -209,7 +210,10 @@ export class SynapseRuntime {
         let payload: string
         if (typeof message === 'string') payload = message
         else if (typeof (message as any).raw === 'string') payload = (message as any).raw
-        else if ((message as any).raw instanceof Uint8Array) payload = new TextDecoder().decode((message as any).raw)
+        else if ((message as any).raw instanceof Uint8Array) {
+          const { bytesToHex } = await import('viem')
+          payload = bytesToHex((message as any).raw)
+        }
         else payload = String(message)
         const { signature } = await walletSeam.signMessage(walletName, payload)
         return signature as `0x${string}`
@@ -232,11 +236,31 @@ export class SynapseRuntime {
             + 'refusing to EIP-191-sign an EIP-712 digest',
           )
         }
-        const { hashTypedData } = await import('viem')
+        const { hashTypedData, recoverAddress } = await import('viem')
         const digest = hashTypedData(typedData as any) as `0x${string}`
         const res = await walletSeam.signDigest(walletName, digest)
-        const signature = typeof res === 'string' ? res : (res as { signature: string }).signature
-        return signature as `0x${string}`
+        const signature = (typeof res === 'string' ? res : (res as { signature: string }).signature) as `0x${string}`
+        // Self-verify signature recovery when a full 65-byte hex signature is returned
+        // so signer/key mismatches surface immediately with domain diagnostics (never logging secrets).
+        if (/^0x[0-9a-fA-F]{130}$/.test(signature)) {
+          try {
+            const recovered = await recoverAddress({ hash: digest, signature })
+            if (recovered.toLowerCase() !== address.toLowerCase()) {
+              const domainInfo = preview(typedData?.domain ?? {}, 200)
+              console.log(
+                `[synapse] signTypedData recovery mismatch primaryType=${String(typedData?.primaryType ?? '?')} `
+                + `expected=${address} recovered=${recovered} domain=${domainInfo}`,
+              )
+              throw new Error(
+                `dsh-storage-synapse: EIP-712 signature recovered ${recovered} instead of wallet ${address} `
+                + `(primaryType=${String(typedData?.primaryType ?? '?')}, domain=${domainInfo})`,
+              )
+            }
+          } catch (err: unknown) {
+            if (err instanceof Error && err.message.startsWith('dsh-storage-synapse:')) throw err
+          }
+        }
+        return signature
       },
     } as any)
   }

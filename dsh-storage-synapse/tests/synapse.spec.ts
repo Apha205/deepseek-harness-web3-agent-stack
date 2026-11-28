@@ -27,6 +27,7 @@ import {
   decorateLockupError,
   FilecoinBackend,
   formatFixed18,
+  isPermitSignatureError,
   isProviderSelectionError,
   normalizeRpcUrl,
   parseFixed18,
@@ -56,6 +57,7 @@ const pinMocks = vi.hoisted(() => ({
   findPiece: vi.fn(),
   getApprovedPDPProviders: vi.fn(),
   createPublicClient: vi.fn(),
+  createWalletClient: vi.fn(),
   httpTransport: vi.fn(),
   getPaymentStatus: vi.fn(),
   checkAllowances: vi.fn(),
@@ -107,6 +109,7 @@ vi.mock('@filoz/synapse-core/chains', () => ({
 vi.mock('viem', async importOriginal => ({
   ...(await importOriginal<typeof import('viem')>()),
   createPublicClient: pinMocks.createPublicClient,
+  createWalletClient: pinMocks.createWalletClient,
   http: pinMocks.httpTransport,
 }))
 
@@ -861,6 +864,24 @@ describe('synapse EIP-712 signing uses raw digests, never EIP-191', () => {
     const account = await (rt as any).createAccount()
     await expect(account.signTypedData(typedData)).rejects.toThrow(/lacks signDigest/)
   })
+
+  it('signMessage hex-encodes raw Uint8Array payloads without UTF-8 corruption', async () => {
+    const seen: string[] = []
+    const wallet = {
+      address: async () => '0x5C32469325d4093aB142DDdC1305F91d76e45141',
+      signTransaction: async () => ({ signature: '0x' }),
+      signMessage: async (_name: string, payload: string) => {
+        seen.push(payload)
+        return { signature: '0xsig' }
+      },
+      signDigest: async () => ({ signature: '0xrawsig' }),
+    }
+    const rt = signingHarness(wallet)
+    const account = await (rt as any).createAccount()
+    const rawBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0xff])
+    await account.signMessage({ message: { raw: rawBytes } })
+    expect(seen).toEqual(['0xdeadbeefff'])
+  })
 })
 
 describe('filecoin failures are loud everywhere except checkPin', () => {
@@ -1222,5 +1243,64 @@ describe('Filecoin Pay status, declarative funding, and upload auto-fund', () =>
     expect(decision.kind).toBe('replay')
     const unmet = await ctx.synapse.checkFundTool({ targetDepositUsdfc: '10' })
     expect(unmet.kind).toBe('proceed')
+  })
+
+  it('detects EIP-2612 permit signature errors and falls back to non-permit deposit + approval', async () => {
+    expect(isPermitSignatureError(new Error('ContractFunctionExecutionError: EIP2612: invalid signature'))).toBe(true)
+    expect(isPermitSignatureError(new Error('ERC2612InvalidSigner(0x0, 0x1)'))).toBe(true)
+    expect(isPermitSignatureError(new Error('InsufficientLockupFunds'))).toBe(false)
+
+    // Path A: synapse.payments.deposit fallback when permit reverts.
+    const { state, synapseObj } = createMockSynapseEnv({ walletUsdfc: 30n * WEI, depositedUsdfc: 0n, isApproved: false })
+    const directDeposit = vi.fn(async ({ amount }: { amount: bigint }) => {
+      state.walletUsdfc -= amount
+      state.depositedUsdfc += amount
+      return '0xdirect_sdk_deposit_tx'
+    })
+    ;(synapseObj.payments as any).deposit = directDeposit
+    pinMocks.depositUSDFC.mockRejectedValueOnce(new Error('revert: EIP2612: invalid signature'))
+
+    const backend = new FilecoinBackend({
+      getAccount: async () => ({ address: ADDR }) as any,
+      rpcUrl: 'https://api.calibration.node.glif.io/rpc/v1',
+    })
+    const res = await backend.fund({ targetDepositUsdfc: '2' })
+    expect(res.adjusted).toBe(true)
+    expect(res.depositedUsdfc).toBe('2')
+    expect(res.transactionHash).toBe('0xdirect_sdk_deposit_tx')
+    expect(res.allowancesUpdated).toBe(true)
+    expect(res.allowanceTransactionHash).toBe('0xapprove_tx_hash')
+    expect(directDeposit).toHaveBeenCalledWith({ amount: 2n * WEI })
+    expect(pinMocks.checkAndSetAllowances).toHaveBeenCalledTimes(1)
+
+    // Path B: direct viem ERC-20 approve + FilecoinPay.deposit when SDK deposit is unavailable.
+    const { state: stateB } = createMockSynapseEnv({ walletUsdfc: 30n * WEI, depositedUsdfc: 0n, isApproved: true })
+    pinMocks.depositUSDFC.mockRejectedValueOnce(new Error('EIP2612: invalid signature'))
+    const readContract = vi.fn(async () => 0n)
+    const waitForTransactionReceipt = vi.fn(async () => ({ status: 'success' }))
+    const writeContract = vi.fn(async (req: { functionName: string; args: unknown[] }) => {
+      if (req.functionName === 'deposit') {
+        const amt = req.args[2] as bigint
+        stateB.walletUsdfc -= amt
+        stateB.depositedUsdfc += amt
+        return '0xviem_deposit_tx'
+      }
+      return '0xviem_approve_tx'
+    })
+    pinMocks.createPublicClient.mockReturnValue({ readContract, waitForTransactionReceipt })
+    pinMocks.createWalletClient.mockReturnValue({ writeContract })
+    pinMocks.httpTransport.mockReturnValue({})
+
+    const backendB = new FilecoinBackend({
+      getAccount: async () => ({ address: ADDR }) as any,
+      rpcUrl: 'https://api.calibration.node.glif.io/rpc/v1',
+    })
+    const resB = await backendB.fund({ targetDepositUsdfc: '1.5' })
+    expect(resB.adjusted).toBe(true)
+    expect(resB.transactionHash).toBe('0xviem_deposit_tx')
+    expect(writeContract).toHaveBeenCalledTimes(2)
+    expect(writeContract.mock.calls[0]?.[0]?.functionName).toBe('approve')
+    expect(writeContract.mock.calls[1]?.[0]?.functionName).toBe('deposit')
+    expect(waitForTransactionReceipt).toHaveBeenCalledTimes(2)
   })
 })

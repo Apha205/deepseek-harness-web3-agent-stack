@@ -81,6 +81,12 @@ explicitly with `synapse_fund`. The returned
 CID is the release's permanent address — record it exactly;
 every downstream record points at it. A pin that errors may
 still have landed: status-check before re-pinning.
+If a gated release also carries a holding attestation
+(`aol_attest_holding`), mint it **after** pinning — never before —
+binding `cidHash` to the record's `sha256_ct` (the sha256 hex of
+the root locator string) with the exact raw `threshold` matching
+the gate (confirm token decimals first: e.g. 6-decimal USDC
+`0.01 = 10000`, `1 = 1000000`).
 Evidence: the CID.
 
 ## 5. Sync — catalog on Arkiv
@@ -139,5 +145,3 @@ needs none: each access is one conversation, fully evidenced.
 
 - Daemon job queues: none. Long work is a conversation
   with evidenced stages, not a background job id.
-- `attestHolding`: no wrapper exists in any SDK. Do not
-  promise on-chain holding proofs.

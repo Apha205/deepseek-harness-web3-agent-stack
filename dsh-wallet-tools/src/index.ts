@@ -233,7 +233,7 @@ function formatLiveResult(result: LiveFetchResult, chainFilter?: string): string
         return `${b.token} ${h} (${usd}, via ${b.rpcUrl})`
       })
       .join(', ')
-    const status = chain.success ? 'ok' : `partial (${chain.error})`
+    const status = chain.success ? 'ok' : `partial — some token RPC reads failed (NOT confirmed zero): ${chain.error}`
     lines.push(`· ${chain.chain} [wallet, ${status}, ${chain.durationMs}ms]: ${balStr}`)
   }
 

@@ -346,7 +346,7 @@ export function apply(ctx: Context, config: Config): void {
       version: { type: 'number', required: true, description: 'Gate version: 1 (per-file), 3 (epoch corpus), or 4 (market-cap drip).' },
       chain: { type: 'string', required: true, description: 'SDK chain name (EthMainnet, BaseMainnet, ArbitrumOne, OptimismMainnet, EthSepolia).' },
       tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x...).' },
-      threshold: { type: 'string', required: true, description: 'Minimum balance in smallest token units (raw integer string). Must be > 0 — the canister rejects 0; free content ships clear (pin plaintext, catalog fcid), never sealed.' },
+      threshold: { type: 'string', required: true, description: 'Minimum balance in smallest token units (raw integer string, e.g. for 6-decimal USDC: 0.01 = "10000", 1 = "1000000"). Must be > 0 — the canister rejects 0; free content ships clear (pin plaintext, catalog fcid), never sealed.' },
       cid: { type: 'string', description: 'Gate CID the seal binds to. Default: sha256:<hex-of-plaintext> (for pre-upload seals).' },
       epoch: { type: 'number', description: 'v3/v4 epoch (default: current from aol_epoch).' },
       marketCapTarget: { type: 'string', description: 'v4 unlock rung in whole reserve units (required for v4).' },
@@ -447,7 +447,7 @@ export function apply(ctx: Context, config: Config): void {
     parameters: {
       chain: { type: 'string', required: true, description: 'SDK chain name (EthMainnet, EthSepolia, ArbitrumOne, BaseMainnet, OptimismMainnet).' },
       tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x...).' },
-      threshold: { type: 'string', required: true, description: 'Minimum balance in smallest token units (raw integer string). Must be > 0 and equal the gate threshold.' },
+      threshold: { type: 'string', required: true, description: 'Minimum balance in smallest token units (raw integer string, e.g. for 6-decimal USDC: 0.01 = "10000", 1 = "1000000"). Must be > 0 and equal the gate threshold.' },
       cidHash: { type: 'string', required: true, description: '64 hex chars (no 0x): the record sha256_ct (sha256 of the root locator string).' },
       eip712ChainId: { type: 'number', description: 'EIP-712 domain chain id (falls back to plugin config, then the gate chain).' },
       eip712VerifyingContract: { type: 'string', description: 'EIP-712 verifying contract (falls back to plugin config, then the zero verifier).' },
