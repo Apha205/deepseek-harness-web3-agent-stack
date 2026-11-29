@@ -226,6 +226,17 @@ export interface Config {
    * Defaults to {@link DEFAULT_TURN_ERROR_MESSAGE}; empty string stays silent.
    */
   turnErrorMessage?: string
+  /** Slash commands dispatched zero-token via ctx.get('commands') in admit(). Default ['goal','compact']. */
+  slashCommands?: string[]
+  /** 'terminal' (default) suppresses intermediate goal rounds; 'all' sends every turn. */
+  goalReplyMode?: 'terminal' | 'all'
+}
+
+/** Parse a leading `/name args` line; undefined when not a slash command. */
+export function parseSlashCommand(text: string): { name: string; line: string } | undefined {
+  const match = /^\s*\/([A-Za-z][\w-]*)(?:\s+[\s\S]*)?$/.exec(text.trim())
+  if (match === null) return undefined
+  return { name: match[1]!.toLowerCase(), line: text.trim() }
 }
 
 /** Config schema. */
@@ -249,6 +260,8 @@ export const Config: z<Config> = z.object({
   turnStallMs: z.number().step(1).min(0).default(DEFAULT_TURN_STALL_MS),
   stallMessage: z.string().default(DEFAULT_STALL_MESSAGE),
   turnErrorMessage: z.string().default(DEFAULT_TURN_ERROR_MESSAGE),
+  slashCommands: z.array(z.string()).default(['goal', 'compact']),
+  goalReplyMode: z.union(['terminal', 'all']).default('terminal'),
 })
 
 /** One image block an assistant message carried. */
@@ -446,6 +459,10 @@ class XmtpChannelRuntime {
   /** Last busy-ack send time per conversation (repeat spacing). */
   private readonly lastAckAt = new Map<string, number>()
   /** Serialized outbox persistence (one writer at a time; last state wins). */
+  /** Per-turn goal attribution: `conv\nturn` → goal-initiated / terminal. */
+  private readonly turnGoal = new Map<string, { goal: boolean; terminal: boolean }>()
+  /** Source/text of the most recent inbound message event awaiting its turn/start. */
+  private readonly pendingTurnAttribution = new Map<string, { goal: boolean; terminal: boolean }>()
   private persistTail: Promise<void> = Promise.resolve()
   private persistPending = false
 
@@ -455,6 +472,7 @@ class XmtpChannelRuntime {
   async start(): Promise<void> {
     this.setStatus('connecting', 'starting')
     this.observeAgents()
+    this.registerScheduleResolver()
     await this.loadOutbox()
     await this.connect()
   }
@@ -777,6 +795,7 @@ class XmtpChannelRuntime {
       // the output-shaped ones the send path buffers below.
       const eventTurn = (event.data as { turn?: unknown } | undefined)?.turn
       this.noteProgress(conversationId, typeof eventTurn === 'number' ? eventTurn : undefined)
+      this.noteGoalAttribution(conversationId, event)
       if (!OUTPUT_EVENT_TYPES.has(event.type)) return
       this.observe(conversationId, session, Number(event.seq)).events.push(event)
       const relevant = this.config.replyMode === 'message'
@@ -833,6 +852,87 @@ class XmtpChannelRuntime {
         this.scheduleFlush(conversationId)
       }
     })
+  }
+
+  /** Track goal attribution: goal-sourced turns are silent under terminal mode unless terminal. */
+  private noteGoalAttribution(conversationId: string, event: SessionEvent): void {
+    const data = event.data as Record<string, unknown> | undefined
+    const extractText = (value: unknown): string => {
+      if (typeof value === 'string') return value
+      if (Array.isArray(value)) return value.map(extractText).join(' ')
+      if (value !== null && typeof value === 'object') {
+        const rec = value as Record<string, unknown>
+        return [rec['text'], rec['content'], rec['message']].map(extractText).join(' ')
+      }
+      return ''
+    }
+    const text = extractText(data)
+    const terminalText = text.includes('<goal_complete>') || text.includes('<goal_blocked>')
+    if (event.type === 'user/message' || event.type === 'system/message' || event.type === 'developer/message') {
+      const source = (data?.['source'] as { kind?: unknown } | undefined)
+      const goal = source?.kind === 'goal' || terminalText
+      const prev = this.pendingTurnAttribution.get(conversationId)
+      this.pendingTurnAttribution.set(conversationId, { goal: goal || (prev?.goal ?? false), terminal: terminalText || (prev?.terminal ?? false) })
+      // turn/start precedes its user/message in the log: patch the live turn too.
+      const tracker = this.turnTrackers.get(conversationId)
+      if (tracker?.turn !== undefined) {
+        const key = `${conversationId}\n${tracker.turn}`
+        const cur = this.turnGoal.get(key)
+        if (cur !== undefined) this.turnGoal.set(key, { goal: cur.goal || goal, terminal: cur.terminal || terminalText })
+        else if (goal) this.turnGoal.set(key, { goal, terminal: terminalText })
+      }
+      return
+    }
+    if (event.type === 'turn/start') {
+      const pending = this.pendingTurnAttribution.get(conversationId) ?? { goal: false, terminal: false }
+      this.pendingTurnAttribution.delete(conversationId)
+      this.turnGoal.set(`${conversationId}\n${(data as { turn?: number })?.turn}`, { ...pending })
+      return
+    }
+    if ((event.type as string) === 'goal/change') {
+      const goalRec = (data?.['goal'] as { phase?: unknown } | undefined) ?? (data as { phase?: unknown } | undefined)
+      const phase = goalRec?.phase
+      if (phase === 'complete' || phase === 'blocked') {
+        const tracker = this.turnTrackers.get(conversationId)
+        if (tracker?.turn !== undefined) {
+          const key = `${conversationId}\n${tracker.turn}`
+          this.turnGoal.set(key, { goal: true, terminal: true })
+        }
+        // Also mark any pending attribution terminal for the wrap-up turn.
+        this.pendingTurnAttribution.set(conversationId, { goal: true, terminal: true })
+      }
+      return
+    }
+    if (terminalText) {
+      const tracker = this.turnTrackers.get(conversationId)
+      if (tracker?.turn !== undefined) {
+        const key = `${conversationId}\n${tracker.turn}`
+        const cur = this.turnGoal.get(key)
+        if (cur !== undefined) this.turnGoal.set(key, { ...cur, terminal: true })
+      }
+    }
+  }
+
+  /** Whether this turn's output should be suppressed under goalReplyMode. */
+  private suppressGoalTurn(conversationId: string, turn: number): boolean {
+    if ((this.config.goalReplyMode ?? 'terminal') !== 'terminal') return false
+    const attr = this.turnGoal.get(`${conversationId}\n${turn}`)
+    return attr !== undefined && attr.goal && !attr.terminal
+  }
+
+  /** Register schedule/resolve-agent for xmtp-<conversationId> sessions. */
+  private registerScheduleResolver(): void {
+    const on = (this.ctx as unknown as { on: (name: string, cb: (...args: unknown[]) => unknown) => void }).on?.bind(this.ctx)
+    if (typeof on !== 'function') return
+    on('schedule/resolve-agent', (async (sessionId: unknown, next: () => Promise<unknown>) => {
+      const id = String(sessionId)
+      const prefix = `${this.config.channelName ?? 'xmtp'}-`
+      if (!id.startsWith(prefix)) return next()
+      const conversationId = id.slice(prefix.length)
+      if (conversationId === '') return next()
+      const handle = await this.agentFor(conversationId)
+      return handle.agent
+    }) as (...args: unknown[]) => unknown)
   }
 
   // ── Turn progress: timed busy ack + stall watchdog ───────────────────────
@@ -1121,13 +1221,15 @@ class XmtpChannelRuntime {
       if (this.config.replyMode === 'message') {
         if (event.type === 'assistant/message') {
           const { text, images } = assistantContent(event)
-          if (text !== '' || images.length > 0) {
+          if ((text !== '' || images.length > 0) && !this.suppressGoalTurn(conversationId, event.data.turn)) {
             await this.sendOutput(conversationId, event.data.turn, text, images, false)
           }
           cursor = Number(event.seq)
         } else if (event.type === 'turn/end') {
           const replied = this.turnReplied.delete(`${conversationId}\n${event.data.turn}`)
-          await this.closeTurn(conversationId, event, replied)
+          if (this.suppressGoalTurn(conversationId, event.data.turn)) this.settleTurn(conversationId, event.data.turn)
+          else await this.closeTurn(conversationId, event, replied)
+          this.turnGoal.delete(`${conversationId}\n${event.data.turn}`)
           cursor = Number(event.seq)
         } else {
           continue
@@ -1146,7 +1248,11 @@ class XmtpChannelRuntime {
         }
         if (event.type !== 'turn/end') continue
         const turn = event.data.turn
-        if (buffer !== undefined && buffer.turn === turn && (buffer.text !== '' || buffer.images.length > 0)) {
+        const suppressed = this.suppressGoalTurn(conversationId, turn)
+        this.turnGoal.delete(`${conversationId}\n${turn}`)
+        if (suppressed) {
+          this.settleTurn(conversationId, turn)
+        } else if (buffer !== undefined && buffer.turn === turn && (buffer.text !== '' || buffer.images.length > 0)) {
           const errorDetail = turnErrorDetail(event)
           if (errorDetail !== undefined) {
             console.log(`[xmtp] turn error ${conversationId.slice(0, 8)} turn=${turn}: ${errorDetail}`)
@@ -1329,6 +1435,39 @@ class XmtpChannelRuntime {
       await this.agentFor(conversationId)
       const agent = this.liveAgent(conversationId)
       if (agent === undefined || this.stopped) return
+      // Zero-token slash commands: dispatch via commands service before any LLM queueing (works mid-turn).
+      const textOnly = content.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined
+      if (textOnly !== undefined) {
+        const slash = parseSlashCommand(textOnly)
+        const allowed = (this.config.slashCommands ?? ['goal', 'compact']).map(s => s.toLowerCase())
+        if (slash !== undefined && allowed.includes(slash.name)) {
+          const commands = (this.ctx as unknown as { get?: (n: string) => unknown }).get?.('commands') as
+            | { execute: (a: unknown, line: string, atts: readonly unknown[], signal: AbortSignal) => Promise<{ result: { text?: string } } | undefined> }
+            | undefined
+          if (commands !== undefined && typeof commands.execute === 'function') {
+            const execution = await commands.execute(agent, slash.line, [], new AbortController().signal)
+            if (execution !== undefined) {
+              const reply = execution.result?.text
+              if (typeof reply === 'string' && reply !== '') {
+                await this.enqueueSend(conversationId, async () => {
+                  const conv = await this.conversation(conversationId)
+                  if (conv === undefined) return
+                  const sent = await conv.sendText(toPlainText(reply))
+                  this.outbox.set(XmtpChannelRuntime.outboxKey(conversationId, message.id), XmtpChannelRuntime.sentId(sent))
+                  this.pruneOutbox()
+                  this.emitOutbound(conversationId, 'reply', undefined, message.id)
+                })
+              } else {
+                const key = XmtpChannelRuntime.outboxKey(conversationId, message.id)
+                if (!this.outbox.has(key)) this.outbox.set(key, OUTBOX_ACCEPTED)
+              }
+              await this.persist()
+              console.log('[xmtp] slash command', conversationId.slice(0, 8), `/${slash.name}`)
+              return
+            }
+          }
+        }
+      }
       const busy = agent.status === 'running'
       if (busy) this.sendBusyAck(conversationId)
       // `drop`: the busy ack above is the whole reply. The message never

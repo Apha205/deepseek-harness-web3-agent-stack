@@ -13,7 +13,7 @@ Source of truth for everything except secrets (which live only on the box).
 | `/etc/herald/agent.env` (0600) | `MODEL_BASE_URL`, `MODEL_ID`, `MODEL_API_KEY`, `PROWLARR_API_KEY` |
 | `/var/lib/herald/` | state: `xmtp/`, `downloads/`, `convos/`, `observatory/`, `prowlarr/`, `transmission/`, `qbithome/`, `keys/` (public address + inbox id) |
 | `/var/lib/herald/memory.md` (0600) | Herald's private journal — single markdown file, opt-in only, never injected (see §7 of `process.md`) |
-| `/opt/herald/` | `convos-qr.sh`, `setup-indexers.mjs`, `round.sh`, `round-prompt.md` |
+| `/opt/herald/` | `convos-qr.sh`, `setup-indexers.mjs` |
 | `/etc/systemd/system/herald-*` | units — copies of `systemd/` |
 
 ## Services
@@ -22,11 +22,13 @@ Source of truth for everything except secrets (which live only on the box).
 `herald-prowlarr` (:9696), `herald-qbittorrent` (:8080),
 `herald-transmission` (:9091), one-shots `herald-setup-indexers` and
 `herald-convos-qr`, long-runners `herald-convos-watch` (auto-approves Convos
-join requests) and `herald-round.timer` (autonomous round every 6h).
+join requests).
 
-The round timer sends `round-prompt.md` into the group chat from the
-box-side Convos identity; Herald answers it as a normal turn with full
-tool access, so every round is observable in Convos.
+Autonomous patrol is now in-process: `dsh-goal-autonomy` seeds an
+idempotent `dsh-schedule` patrol (`15 */6 * * *`, override with
+`PATROL_CRON`) targeting the `herald-patrol` session, and
+`goalReplyMode: terminal` keeps intermediate goal rounds silent on XMTP.
+are gone; do not reinstall them.
 
 ## Chain posture
 
@@ -52,7 +54,7 @@ dsh plugin --profile herald add \
   "$STACK/dsh-storage-synapse" "$STACK/dsh-arkiv" "$STACK/dsh-erc8004" \
   "$STACK/dsh-royalty-router" "$STACK/dsh-haven-aol" "$STACK/dsh-persona" \
   "$STACK/dsh-tool-prowlarr" "$STACK/dsh-tool-acquisition" \
-  "$STACK/dsh-observatory" "$STACK/dsh-agent-herald"
+  "$STACK/dsh-observatory" "$STACK/dsh-agent-herald" "$STACK/dsh-goal-autonomy"
 dsh plugin --profile herald add @xmtp/node-sdk
 pip3 install 'mutagen==1.48.1' # ID3 chapters for merged MP3s (process.md §1 step 2)
 cp native/herald.patch.yml /root/.dsh/profiles/herald/cordis.patch.yml

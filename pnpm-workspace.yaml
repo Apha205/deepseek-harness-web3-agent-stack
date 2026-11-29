@@ -15,6 +15,7 @@ packages:
   - dsh-observatory
   - dsh-exactly-once
   - dsh-agent-herald
+  - dsh-goal-autonomy
 
 # pnpm 11 defaults verifyDepsBeforeRun to `install`. A `pnpm install
 # --no-frozen-lockfile` can rewrite this file (minimumReleaseAgeExclude),

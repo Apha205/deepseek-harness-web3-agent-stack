@@ -27,3 +27,7 @@ systemctl start herald-agent
 
 Journal (`/var/lib/herald/memory.md`), ledgers, and XMTP identity are
 untouched. Retired dirs stay for forensics.
+
+## Autonomous patrol (in-process)
+
+Patrol runs in-process via `dsh-schedule` + `dsh-goal-autonomy` (cron `15 */6 * * *`, override `PATROL_CRON`); the retired `herald-round.timer`/`round.sh` must not be reinstalled. Intermediate goal rounds are silent on XMTP (`goalReplyMode: terminal`); only terminal goal messages are delivered.

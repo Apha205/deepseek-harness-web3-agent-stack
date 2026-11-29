@@ -145,3 +145,21 @@ needs none: each access is one conversation, fully evidenced.
 
 - Daemon job queues: none. Long work is a conversation
   with evidenced stages, not a background job id.
+
+## Goal + Todo protocol for this workflow
+
+Every pass through stages 0–6 above is one Goal + Todo run:
+
+1. `create_goal` with the release objective before stage 0 when the job is
+   multi-step; a one-step lookup needs no goal.
+2. `todo_write` the stage checklist (Source, Ingest, Analyze, Seal, Pin,
+   Sync/Catalog, Cleanup) and advance it stage by stage; the Todo list is
+   the live execution state, `memory.md` is the durable record (§7).
+3. Epoch rollovers and v4 watches: `schedule_create` wakes you,
+   `create_goal` drives the work. On `blocked`/`complete`, write the
+   outcome to `memory.md` and schedule the retry yourself when retryable.
+4. Complete only when every Todo item is `completed`, or pass
+   `override_incomplete_todos_reason` to `update_goal` explaining the skip;
+   `GOAL_TODOS_INCOMPLETE` otherwise blocks completion.
+5. Background jobs hold goal rounds, and intermediate goal rounds stay
+   silent on the chat channel — only the terminal closing message ships.

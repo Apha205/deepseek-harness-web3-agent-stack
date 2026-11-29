@@ -27,7 +27,28 @@ export interface LedgerRow {
   current?: string
 }
 
+export interface GoalViewRow {
+  sessionId: string
+  goalId?: string
+  phase?: string
+  activation?: string
+  roundsStarted?: number
+  maxGoalRounds?: number
+  blockedCode?: string
+  objective?: string
+}
+
+export interface TodoViewRow {
+  sessionId: string
+  pending: number
+  inProgress: number
+  completed: number
+  activeTask?: string
+}
+
 export interface LiveFile {
+  goals?: GoalViewRow[]
+  todos?: TodoViewRow[]
   ts: number
   status: StatusRow[]
   downloads: DownloadRow[]
@@ -140,6 +161,32 @@ export function roiFor(launch: LedgerRow, rows: readonly LedgerRow[]): number {
   return revenue - cost
 }
 
+export function summarizeTodos(sessionId: string, todos: readonly { content: string; status: string }[]): TodoViewRow {
+  return {
+    sessionId,
+    pending: todos.filter(x => x.status === 'pending').length,
+    inProgress: todos.filter(x => x.status === 'in_progress').length,
+    completed: todos.filter(x => x.status === 'completed').length,
+    activeTask: todos.find(x => x.status === 'in_progress')?.content,
+  }
+}
+
+export function goalRowFromChange(sessionId: string, change: Record<string, unknown>, prev?: GoalViewRow): GoalViewRow {
+  const goal = (change['goal'] ?? {}) as Record<string, unknown>
+  const blocked = goal['blockedReason'] as Record<string, unknown> | undefined
+  if (change['operation'] === 'clear') return { sessionId, phase: 'cleared' }
+  return {
+    sessionId,
+    goalId: typeof goal['id'] === 'string' ? goal['id'] : prev?.goalId,
+    phase: typeof goal['phase'] === 'string' ? goal['phase'] : prev?.phase,
+    activation: prev?.activation,
+    roundsStarted: typeof goal['roundsStarted'] === 'number' ? goal['roundsStarted'] : prev?.roundsStarted,
+    maxGoalRounds: typeof goal['maxGoalRounds'] === 'number' ? goal['maxGoalRounds'] : prev?.maxGoalRounds,
+    blockedCode: blocked && typeof blocked['code'] === 'string' ? blocked['code'] : undefined,
+    objective: typeof goal['objective'] === 'string' ? goal['objective'] : prev?.objective,
+  }
+}
+
 export function buildSnapshot(rows: readonly LedgerRow[], live: LiveFile, query: { since?: string | null; token?: string | null } = {}): Record<string, unknown> {
   const windowed = filterLedger(rows, query)
   const launches = windowed.filter(row => row.kind === 'launch').map(row => ({
@@ -164,10 +211,14 @@ export function buildSnapshot(rows: readonly LedgerRow[], live: LiveFile, query:
     catalog: live.catalog.map(row => ({ ...row, explorer: explorerUrl(row.chain, 'address', row.token) })),
     identity: live.identity ? { ...live.identity, explorer: explorerUrl(undefined, 'tx', live.identity.tx) } : null,
     xmtp: live.xmtp,
+    goals: live.goals ?? [],
+    todos: live.todos ?? [],
   }
 }
 
 export const EMPTY_LIVE: LiveFile = {
+  goals: [],
+  todos: [],
   ts: 0,
   status: [],
   downloads: [],

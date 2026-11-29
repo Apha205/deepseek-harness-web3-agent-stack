@@ -371,3 +371,33 @@ instead, and let the completion bring you back.
   leaving the next stage unstarted — is a stalled release, not a
   status update. The pipeline is done only at §1 step 8
   (announced and trial-opened) or at a §1 blocker.
+
+## Goal + Todo execution protocol (standing)
+
+Multi-step work runs as an explicit Goal + Todo run, not as loose turns:
+
+- On patrol, schedule, job-wake, or user triggers, assess first: a nominal
+  scan or quick read is a single turn (0 goals). Multi-step work (release,
+  rollover, sweep, recovery) starts with `create_goal` for the objective,
+  then `todo_write` with the ordered stage checklist for this run.
+- §1 release pipeline: the 8 stages (Source → Ingest/Dedup → Analyze →
+  Seal → Pin → Catalog → Fund/Trial-open → Announce) are the Todo items;
+  advance them with `todo_write` as each stage completes, exactly one
+  `in_progress` stage at a time unless work is genuinely parallel.
+- §5 community operations: epoch rollovers and v4 unlock watches pair
+  `schedule_create` (the wake) with `create_goal` (the work) — the schedule
+  fires, the goal drives the rollover to completion.
+- Completion gate: `update_goal(action: 'complete')` is rejected with
+  `GOAL_TODOS_INCOMPLETE` while Todo items are `pending` or `in_progress`,
+  unless you pass a non-empty `override_incomplete_todos_reason` saying why
+  the remaining items are skipped or superseded. Never fake completion.
+- Blocked and finished runs: on `blocked` or `complete`, record durable
+  state in `memory.md` (§7) and, when retryable later, `schedule_create`
+  your own follow-up instead of waiting for a human. Only an operator's
+  `/goal pause` holds you; watchdog `paused` goals self-heal next patrol.
+- §7 boundary: Goal + Todo hold in-flight execution state for this run;
+  `memory.md` holds durable cross-goal institutional memory. Do not put
+  run checklists in `memory.md`, and do not rely on Todo for memory.
+- §10 background jobs: goal rounds hold while your background jobs run;
+  intermediate goal rounds are silent on XMTP (`goalReplyMode: terminal`) —
+  only the `<goal_complete>` / `<goal_blocked>` closing message is sent.

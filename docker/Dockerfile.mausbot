@@ -134,6 +134,7 @@ COPY dsh-tool-acquisition/ /opt/stack/dsh-tool-acquisition/
 COPY dsh-observatory/ /opt/stack/dsh-observatory/
 COPY dsh-exactly-once/ /opt/stack/dsh-exactly-once/
 COPY dsh-agent-herald/ /opt/stack/dsh-agent-herald/
+COPY dsh-goal-autonomy/ /opt/stack/dsh-goal-autonomy/
 
 # Pinned sibling SDK sources (keep in sync with docker/Dockerfile and ci.yml).
 ARG HAVEN_AOL_REF=2fc5bbfba170d7665b902fefb1ed8605ae14535c
@@ -183,7 +184,7 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
       /opt/stack/dsh-royalty-router /opt/stack/dsh-haven-aol \
       /opt/stack/dsh-persona /opt/stack/dsh-tool-prowlarr \
       /opt/stack/dsh-tool-acquisition /opt/stack/dsh-observatory \
-      /opt/stack/dsh-agent-herald \
+      /opt/stack/dsh-agent-herald /opt/stack/dsh-goal-autonomy \
     && DSH_HOME=/opt/dsh-skel dsh --profile acp --dump-default-config > /dev/null \
     && DSH_HOME=/opt/dsh-skel MODEL_BASE_URL=https://example.invalid/v1 MODEL_ID=test-model MODEL_API_KEY=dummy PROWLARR_API_KEY=dummy \
        dsh --profile acp --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null \

@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildSnapshot, EMPTY_LIVE, explorerUrl, filterLedger, redact, roiFor } from '../src/snapshot.ts'
+import { buildSnapshot, EMPTY_LIVE, explorerUrl, filterLedger, goalRowFromChange, redact, roiFor, summarizeTodos } from '../src/snapshot.ts'
 import type { LedgerRow } from '../src/snapshot.ts'
 import { ObservatoryStore } from '../src/store.ts'
 
@@ -46,5 +46,20 @@ describe('snapshot', () => {
     expect(explorerUrl('filecoin-calibration', 'tx', '0xabc')).toBe('https://calibration.filfox.info/en/message/0xabc')
     expect(explorerUrl('filecoin', 'tx', '0xdef')).toBe('https://filfox.info/en/message/0xdef')
     expect(explorerUrl(314, 'address', '0x123')).toBe('https://filfox.info/en/address/0x123')
+  })
+})
+
+describe('goal + todo live views', () => {
+  it('summarizes todo counts and active task', () => {
+    expect(summarizeTodos('s1', [{content:'a',status:'completed'},{content:'b',status:'in_progress'},{content:'c',status:'pending'}])).toEqual({sessionId:'s1',pending:1,inProgress:1,completed:1,activeTask:'b'})
+  })
+  it('maps goal change to a live row with blocked code', () => {
+    const row = goalRowFromChange('s1', {operation:'block', goal:{id:'g1',phase:'blocked',roundsStarted:3,maxGoalRounds:16,objective:'ship',blockedReason:{code:'treasury-depleted',message:'x'}}})
+    expect(row).toMatchObject({goalId:'g1',phase:'blocked',blockedCode:'treasury-depleted',roundsStarted:3,maxGoalRounds:16})
+    expect(goalRowFromChange('s1',{operation:'clear'})).toEqual({sessionId:'s1',phase:'cleared'})
+  })
+  it('exposes goals/todos in snapshot', () => {
+    const snap = buildSnapshot([], {...EMPTY_LIVE, goals:[{sessionId:'s1',phase:'active'}], todos:[{sessionId:'s1',pending:1,inProgress:0,completed:2}]})
+    expect(snap['goals']).toHaveLength(1); expect(snap['todos']).toHaveLength(1)
   })
 })

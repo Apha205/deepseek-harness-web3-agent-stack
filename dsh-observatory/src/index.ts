@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { refreshLive } from './live.ts'
-import type { CatalogRow, IdentityRow, LedgerRow, TreasuryPill } from './snapshot.ts'
+import type { CatalogRow, GoalViewRow, IdentityRow, LedgerRow, TodoViewRow, TreasuryPill } from './snapshot.ts'
+import { goalRowFromChange, summarizeTodos } from './snapshot.ts'
 import { ObservatoryStore } from './store.ts'
 
 export const name = 'observatory'
@@ -33,6 +34,8 @@ export function apply(ctx: Context, config: Config): void {
   let treasury: TreasuryPill | null = null
   let identity: IdentityRow | null = null
   let xmtp: { status: string; reason?: string } | null = null
+  const goals = new Map<string, GoalViewRow>()
+  const todos = new Map<string, TodoViewRow>()
   const on = ctx.on.bind(ctx) as (event: string, fn: (payload: Record<string, unknown>) => void) => void
 
   on('treasury/expense', expense => {
@@ -172,6 +175,27 @@ export function apply(ctx: Context, config: Config): void {
     xmtp = { status: String(payload['status'] ?? 'unknown'), reason: typeof payload['reason'] === 'string' ? payload['reason'] : undefined }
   })
 
+  on('goal/changed', payload => {
+    const change = (payload['change'] ?? {}) as Record<string, unknown>
+    const agent = payload['agent'] as { session?: { id?: string }; id?: string } | undefined
+    const sessionId = String(agent?.session?.id ?? agent?.id ?? 'unknown')
+    goals.set(sessionId, goalRowFromChange(sessionId, change, goals.get(sessionId)))
+  })
+
+  on('goal/activation-changed', payload => {
+    const sessionId = String(payload['sessionId'] ?? 'unknown')
+    const goal = payload['goal'] as Record<string, unknown> | undefined
+    const prev = goals.get(sessionId) ?? { sessionId }
+    goals.set(sessionId, { ...prev, activation: typeof goal?.['activation'] === 'string' ? goal['activation'] : prev.activation, goalId: typeof goal?.['id'] === 'string' ? goal['id'] : prev.goalId })
+  })
+
+  ;(ctx.on as (e: string, fn: (...a: unknown[]) => void) => void)('session/event', (session, event) => {
+    const ev = event as { type?: string; data?: { todos?: { content: string; status: string }[] } }
+    if (ev?.type !== 'todo/write') return
+    const sessionId = String((session as { id?: string })?.id ?? 'unknown')
+    todos.set(sessionId, summarizeTodos(sessionId, ev.data?.todos ?? []))
+  })
+
   const tick = () => {
     void refreshLive({
       qbittorrentUrl: config.qbittorrentUrl ?? 'http://127.0.0.1:8080',
@@ -179,7 +203,7 @@ export function apply(ctx: Context, config: Config): void {
       prowlarrUrl: config.prowlarrUrl ?? 'http://127.0.0.1:9696',
       supervisorSock: config.supervisorSock ?? '/data/supervisor.sock',
       acquireStore: config.acquireStore ?? '/data/downloads/acquire/acquisitions.json',
-    }, [...catalog.values()], treasury, identity, xmtp).then(live => store.writeLive(live)).catch(() => undefined)
+    }, [...catalog.values()], treasury, identity, xmtp, [...goals.values()], [...todos.values()]).then(live => store.writeLive(live)).catch(() => undefined)
   }
   tick()
   const timer = setInterval(tick, config.pollMs ?? 15_000)

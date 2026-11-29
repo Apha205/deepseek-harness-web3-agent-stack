@@ -268,7 +268,7 @@ const settle = (ms = 100) => new Promise(done => setTimeout(done, ms))
 
 // ── Harness ───────────────────────────────────────────────────────────────────
 
-async function harness(config: Partial<channelXmtp.Config> = {}, options: { sessionQuery?: boolean } = {}) {
+async function harness(config: Partial<channelXmtp.Config> = {}, options: { sessionQuery?: boolean; commands?: unknown } = {}) {
   const world = fakeSdk()
   const wallet = new FakeWalletAdapter()
   const llm = new MockLlmAdapter()
@@ -293,6 +293,7 @@ async function harness(config: Partial<channelXmtp.Config> = {}, options: { sess
   // Stand-in for dsh-session-query's observeSession (dsh-base mounts the real
   // one): the channel reads it only to catch up events older than its live
   // observation, i.e. after a restart.
+  if (options.commands !== undefined) ctx.provide('commands' as never, options.commands as never)
   const catchUpReads: string[] = []
   if (options.sessionQuery !== false) ctx.provide('sessionQuery' as never, {
     observeSession: async (sessionId: SessionId) => {
@@ -1137,5 +1138,49 @@ describe('error turns (model/provider failures must not vanish silently)', () =>
     expect(conversation.sent).toEqual([])
     expect(outbounds).toEqual([])
     expect(runtime().outbox.get('conv-1\nmsg-silent')).toBe(channelXmtp.OUTBOX_ACCEPTED)
+  })
+})
+
+// ── Step 2: slash commands, goalReplyMode terminal, schedule/resolve-agent ──
+describe('step2: slashCommands / goalReplyMode / schedule-resolve-agent', () => {
+  it('parseSlashCommand parses /goal and /compact, rejects plain text', () => {
+    expect(channelXmtp.parseSlashCommand('/goal pause')).toEqual({ name: 'goal', line: '/goal pause' })
+    expect(channelXmtp.parseSlashCommand('/compact')).toEqual({ name: 'compact', line: '/compact' })
+    expect(channelXmtp.parseSlashCommand('hello')).toBeUndefined()
+  })
+
+  it('/goal dispatches zero-token via commands service and replies directly', async () => {
+    const calls: string[] = []
+    const commands = { execute: async (_a: unknown, line: string) => { calls.push(line); return { result: { kind: 'success', text: 'goal paused' } } } }
+    const { world, llm, conversation } = await harness({}, { commands })
+    world.onValue!(inbound({ id: 'msg-cmd', content: '/goal pause' }))
+    await vi.waitFor(() => { expect(conversation.sent).toEqual(['goal paused']) })
+    expect(calls).toEqual(['/goal pause'])
+    expect(llm.requests).toHaveLength(0)
+  })
+
+  it('goalReplyMode terminal suppresses intermediate goal rounds, delivers goal_complete', async () => {
+    const { world, llm, conversation, agent } = await harness()
+    llm.script.push('hi', 'intermediate round', 'closing summary')
+    world.onValue!(inbound())
+    await vi.waitFor(() => { expect(conversation.sent).toEqual(['hi']) })
+    const subject = await agent()
+    const goalWake = (text: string) => subject.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'goal', goalId: 'g1', revision: 1, round: 1 } as never }))
+    goalWake('<goal_round> continue')
+    await vi.waitFor(() => { expect(llm.requests).toHaveLength(2) })
+    await subject.whenIdle(); await settle()
+    expect(conversation.sent).toEqual(['hi'])
+    goalWake('<goal_complete> done')
+    await vi.waitFor(() => { expect(conversation.sent).toEqual(['hi', 'closing summary']) })
+  })
+
+  it("schedule/resolve-agent wakes xmtp-<conversationId> and delegates others to next()", async () => {
+    const { ctx, world, conversation } = await harness()
+    world.onValue!(inbound())
+    await vi.waitFor(() => { expect(conversation.sent).toEqual(['agent reply']) })
+    const resolved = await (ctx as any).waterfall('schedule/resolve-agent', SessionId('xmtp-conv-1'), () => Promise.resolve('next-agent'))
+    expect(String((resolved as Agent).session.id)).toBe('xmtp-conv-1')
+    const other = await (ctx as any).waterfall('schedule/resolve-agent', SessionId('herald-patrol'), () => Promise.resolve('next-agent'))
+    expect(other).toBe('next-agent')
   })
 })

@@ -13,7 +13,7 @@ export interface LiveConfig {
   acquireStore: string
 }
 
-export async function refreshLive(config: LiveConfig, catalog: CatalogRow[], treasury: TreasuryPill | null, identity: LiveFile['identity'], xmtp: LiveFile['xmtp']): Promise<LiveFile> {
+export async function refreshLive(config: LiveConfig, catalog: CatalogRow[], treasury: TreasuryPill | null, identity: LiveFile['identity'], xmtp: LiveFile['xmtp'], goals: LiveFile['goals'] = [], todos: LiveFile['todos'] = []): Promise<LiveFile> {
   const [status, qbit, transmission, acquire, prowlarr] = await Promise.all([
     supervisorStatus(config.supervisorSock),
     qbitDownloads(config.qbittorrentUrl),
@@ -37,6 +37,8 @@ export async function refreshLive(config: LiveConfig, catalog: CatalogRow[], tre
     catalog,
     identity,
     xmtp,
+    goals,
+    todos,
   }
 }
 

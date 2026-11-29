@@ -220,3 +220,35 @@
        of inventing a value. Replies go to a plain-text chat with no markdown
        renderer: short paragraphs, `- ` bullets, bare URLs on their own line —
        never use emphasis, headings, code fences, or tables in a reply.
+
+# ── Goal + Todo + Schedule (sovereign autonomy; replaces herald-round.timer) ──
+- insert:
+    - id: schedule
+      name: '@deepseek-ai/dsh-schedule'
+    - id: time-context
+      name: '@deepseek-ai/dsh-time-context'
+    - id: tool-schedule
+      name: '@deepseek-ai/dsh-tool-schedule'
+
+- id: goal
+  config:
+    defaultMaxGoalRounds: 16
+
+- id: goal-autonomy
+  config:
+    patrol:
+      enabled: true
+      cron: !!js process.env.PATROL_CRON || '15 */6 * * *'
+
+- id: tool-todo
+  config:
+    allowParallelInProgress: true
+    reminder:
+      enabled: true
+      intervalSteps: 6
+      maxReminderChars: 8192
+
+- id: channel-xmtp
+  config:
+    goalReplyMode: terminal
+    slashCommands: ['goal', 'compact']

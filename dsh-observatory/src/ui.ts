@@ -234,7 +234,7 @@ footer { border-top: 1px solid var(--line-strong); background: var(--surface-dee
   </div>
 </footer>
 <script>
-const PANELS = ['status', 'downloads', 'treasury', 'balances', 'burn', 'tokens', 'revenue', 'launches', 'catalog']
+const PANELS = ['status', 'goals', 'todos', 'downloads', 'treasury', 'balances', 'burn', 'tokens', 'revenue', 'launches', 'catalog']
 const CHARTED = ['balances', 'burn', 'tokens', 'revenue']
 const MONEY = ['usd', 'totalValueUsd', 'dailyBurnUsd', 'seedUsd', 'price', 'roi']
 const BYTES = ['bytesLeft', 'speed']
@@ -450,7 +450,7 @@ function section(index, name, rows) {
   folio.className = 'folio'
   folio.textContent = String(index + 1).padStart(2, '0')
   const h2 = document.createElement('h2')
-  h2.textContent = name
+  h2.textContent = name === 'goals' ? 'Autonomous Goals' : name === 'todos' ? 'Todo stages' : name
   const meta = document.createElement('span')
   meta.className = 'section-meta'
   meta.textContent = rows.length + (rows.length === 1 ? ' row' : ' rows')

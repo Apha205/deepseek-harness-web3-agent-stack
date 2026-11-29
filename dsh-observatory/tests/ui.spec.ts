@@ -24,3 +24,9 @@ describe('dashboard ui', () => {
     expect(page).toContain('tabular-nums')
   })
 })
+
+describe('autonomous goals panel', () => {
+  it('renders Autonomous Goals and Todo stages panels', () => {
+    expect(page).toContain("'goals'"); expect(page).toContain("'todos'"); expect(page).toContain('Autonomous Goals')
+  })
+})

@@ -1,0 +1,17 @@
+# dsh-goal-autonomy bundle patch: swap upstream tool-goal (requireDirectHuman)
+# for sovereign root-agent goal tools. Installing this bundle disables
+# tool-goal and inserts goal-autonomy in its place.
+- id: tool-goal
+  disabled: true
+- insert:
+    - id: goal-autonomy
+      name: 'dsh-goal-autonomy'
+      config:
+        maxAutonomousGoalRounds: 24
+        blockedAfterConsecutiveRounds: 3
+        waitForBackgroundJobs: true
+        patrol:
+          enabled: true
+          cron: '15 */6 * * *'
+          sessionId: 'herald-patrol'
+          title: 'Herald autonomous patrol'

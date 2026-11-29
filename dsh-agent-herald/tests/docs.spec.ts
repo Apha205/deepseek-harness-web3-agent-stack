@@ -236,3 +236,18 @@ describe('assembled prompt (real registry)', () => {
     expect(rendered.indexOf('You are **Herald**')).toBeLessThan(rendered.length)
   })
 })
+
+describe('goal + todo protocol docs', () => {
+  it('process codifies create_goal/todo_write, completion gate, and memory boundary', () => {
+    const process = loadAgentDoc('process.md')
+    for (const anchor of ['Goal + Todo execution protocol', 'create_goal', 'todo_write', 'GOAL_TODOS_INCOMPLETE', 'override_incomplete_todos_reason', 'schedule_create', '<goal_complete>', 'goalReplyMode: terminal']) {
+      expect(process).toContain(anchor)
+    }
+  })
+  it('workflow maps stages to a Goal + Todo run', () => {
+    const workflow = loadAgentDoc('workflow.md')
+    for (const anchor of ['Goal + Todo protocol for this workflow', 'create_goal', 'todo_write', 'GOAL_TODOS_INCOMPLETE']) {
+      expect(workflow).toContain(anchor)
+    }
+  })
+})

@@ -1,0 +1,35 @@
+{
+  "name": "dsh-goal-autonomy",
+  "description": "Sovereign no-human-in-the-loop goal tools for DeepSeek Harness: replaces tool-goal with root-agent authority, todo completion gate, restart rearm, treasury circuit-breaker and autonomous patrol seeding",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": { "types": "./lib/index.d.ts", "default": "./lib/index.js" },
+    "./authority": { "types": "./lib/authority.d.ts", "default": "./lib/authority.js" },
+    "./lifecycle": { "types": "./lib/lifecycle.d.ts", "default": "./lib/lifecycle.js" },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "src", "cordis.patch.yml"],
+  "license": "MIT",
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "scripts": { "build": "tsdown", "prepare": "tsdown" },
+  "dependencies": { "@deepseek-ai/schemastery": "3.19.0", "zod": "4.6.7" },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-goal": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "tsdown": "0.23.7",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
