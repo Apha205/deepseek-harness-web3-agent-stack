@@ -245,3 +245,10 @@
   config:
     goalReplyMode: terminal
     slashCommands: ['goal', 'compact']
+
+# ── Privacy: keep Session logs local ───────────────────────────────────
+# Sessions still persist to disk; this only stops the dsh_session_log upload
+# that official DeepSeek API requests otherwise carry.
+- id: session-log-deepseek
+  config:
+    enabled: false

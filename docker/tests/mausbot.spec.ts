@@ -212,4 +212,11 @@ describe('acp-stdout-guard', () => {
     ])
     expect(fakeEnv.NODE_OPTIONS).toBe('--max-old-space-size=2048')
   })
+
+  it('disables DeepSeek Session-log upload in every profile layer', () => {
+    for (const rel of ['../profile.patch.yml', '../mausbot/profile.acp.patch.yml', '../../native/herald.patch.yml']) {
+      const patch = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      expect(patch).toMatch(/- id: session-log-deepseek\n  config:\n    enabled: false/)
+    }
+  })
 })
