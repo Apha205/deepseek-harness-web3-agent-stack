@@ -135,9 +135,24 @@ export async function installLifecycle(ctx: AnyCtx, config: LifecycleConfig = {}
   // schedule/resolve-agent fallback (waterfall: ctx.on with next arg when cordis supplies it).
   on('schedule/resolve-agent', async (sessionId: string, next: () => Promise<AgentLike>) => resolveAgentFallback(ctx, sessionId, next))
   let patrol: { created: boolean; reason: string } = { created: false, reason: 'no-schedule' }
-  const schedule = ctx.schedule ?? (() => { try { return ctx.get('schedule') as ScheduleLike } catch { return undefined } })()
-  if (schedule && config.patrol?.enabled !== false) {
+  const seedPatrol = async (schedule: ScheduleLike | undefined): Promise<void> => {
+    if (!schedule || config.patrol?.enabled === false) return
     try { patrol = await ensurePatrol(schedule, config.patrol ?? {}) } catch (e) { ctx.logger?.warn(`goal-autonomy: patrol seed failed: ${String(e)}`); patrol = { created: false, reason: `error:${String(e)}` } }
+  }
+  // `schedule` is not in this plugin's static `inject`, so a Cordis context
+  // throws on plain `ctx.schedule` access ("cannot get property without
+  // inject"). That throw during apply disposed the whole profile context —
+  // including the ACP bridge, which then answered session/new with "the ACP
+  // bridge has been disposed". Use Cordis dynamic injection (the upstream
+  // dsh-tool-schedule pattern) so the service is only touched in a scope
+  // where it is legally injected; plain test contexts fall back to a guarded
+  // direct lookup.
+  const inject = (ctx as { inject?: unknown }).inject
+  if (typeof inject === 'function') {
+    ;(inject as (deps: string[], fn: (child: AnyCtx) => void) => void).call(ctx, ['schedule'], (child) => { void seedPatrol(child.schedule) })
+  } else {
+    const schedule = (() => { try { return (ctx.schedule ?? ctx.get('schedule')) as ScheduleLike | undefined } catch { return undefined } })()
+    await seedPatrol(schedule)
   }
   return { patrol }
 }

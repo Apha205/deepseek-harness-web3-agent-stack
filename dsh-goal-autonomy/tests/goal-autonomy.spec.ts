@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createGoalHandlers, assertTodosComplete, clampRounds, renderAutonomousWrapup } from '../src/index.ts'
 import { OperatorHold, goalToolExecution, requireRootAgent } from '../src/authority.ts'
-import { DEFAULT_PATROL_CRON, ensurePatrol, patrolRequest, shouldRearm, treasuryTrips, runningJobs } from '../src/lifecycle.ts'
+import { DEFAULT_PATROL_CRON, ensurePatrol, installLifecycle, patrolRequest, shouldRearm, treasuryTrips, runningJobs } from '../src/lifecycle.ts'
 
 function fakeWorld(phase: string = 'blocked') {
   let goal: any = { id: 'g1', revision: 2, objective: 'ship', phase, roundsStarted: 1, maxGoalRounds: 24, activation: 'disarmed', blockedReason: { code: 'x', message: 'stuck' } }
@@ -81,4 +81,20 @@ describe('lifecycle', () => {
     expect((await ensurePatrol(schedule)).created).toBe(false); expect(schedule.create).toHaveBeenCalledTimes(1)
   })
   it('runningJobs counts running only', () => { expect(runningJobs({ list: () => [{ status: 'running' }, { status: 'done' }] } as any, {} as any)).toBe(1) })
+  it('installLifecycle survives a Cordis ctx that throws on non-injected schedule access', async () => {
+    // Regression: Cordis throws `cannot get property "schedule" without inject`
+    // on plain ctx.schedule access; that throw during apply disposed the ACP
+    // profile and broke session/new in the MausBot smoke test.
+    const ctx: any = { on: vi.fn(), get: () => { throw new Error('cannot get property "schedule" without inject') }, goals: undefined, agents: undefined, logger: { warn: vi.fn() } }
+    Object.defineProperty(ctx, 'schedule', { get() { throw new Error('cannot get property "schedule" without inject') } })
+    await expect(installLifecycle(ctx, {})).resolves.toEqual({ patrol: { created: false, reason: 'no-schedule' } })
+  })
+  it('installLifecycle seeds patrol via dynamic injection when Cordis provides it', async () => {
+    const schedule: any = { list: vi.fn(async () => ({ items: [] })), create: vi.fn(async () => ({})) }
+    const ctx: any = { on: vi.fn(), get: () => undefined, goals: undefined, agents: undefined, logger: { warn: vi.fn() }, inject: vi.fn((_deps: string[], fn: any) => fn({ schedule })) }
+    await installLifecycle(ctx, {})
+    await new Promise(r => setTimeout(r, 0))
+    expect(ctx.inject).toHaveBeenCalledWith(['schedule'], expect.any(Function))
+    expect(schedule.create).toHaveBeenCalledTimes(1)
+  })
 })
