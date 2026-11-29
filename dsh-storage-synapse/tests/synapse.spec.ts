@@ -19,8 +19,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as storageSynapse from '../src/index.ts'
 import {
@@ -121,9 +122,10 @@ async function harness() {
   await ctx.plugin(WalletRuntime as any, {
     wallets: { agent: { chain: 'evm', wallet: 'agent-main', keyRef: 'AGENT_WALLET_PASSPHRASE' } },
   })
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(storageSynapse, {
     wallet: 'agent',
     rpcUrl: 'wss://api.calibration.node.glif.io/rpc/v1',
@@ -297,13 +299,12 @@ describe('exactly-once: content ledger + pin read-back (real runtime path)', () 
     await ctx.plugin(WalletRuntime as any, {
       wallets: { agent: { chain: 'evm', wallet: 'agent-main', keyRef: 'AGENT_WALLET_PASSPHRASE' } },
     })
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
-    const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
     await ctx.plugin(SessionStore)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(storageSynapse, {
       wallet: 'agent',
       rpcUrl: 'wss://api.calibration.node.glif.io/rpc/v1',
@@ -1193,9 +1194,10 @@ describe('Filecoin Pay status, declarative funding, and upload auto-fund', () =>
       signDigest: async () => ({ address: ADDR, signature: '0x' }),
       withLock: async (_name: string, task: () => Promise<unknown>) => await task(),
     })
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(storageSynapse, {
       wallet: 'agent',
       rpcUrl: 'https://api.calibration.node.glif.io/rpc/v1',

@@ -3,8 +3,9 @@ import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as ProwlarrPlugin from '../src/index.ts'
 import { MAX_LINK_REFS, storeReleaseLinks, takeReleaseLinks } from '../src/links.ts'
@@ -82,9 +83,10 @@ afterEach(() => { requests = []; failWith = undefined; searchReleases = [release
 
 async function mount(config: ProwlarrPlugin.Config = {}) {
   const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(ProwlarrPlugin, { baseUrl, apiKey: KEY, ...config })
   let n = 0
   const call = async (name: string, args: unknown) => {
@@ -265,7 +267,7 @@ describe('ProwlarrClient', () => {
 describe('registered tools', () => {
   it('registers both tools under the configured prefix', async () => {
     const { ctx } = await mount({ toolPrefix: 'papers' })
-    const names = ctx.tools.schemas().map(schema => schema.name)
+    const names = ctx.tools.getAll().map(tool => tool.name)
     expect(names).toContain('papers_search')
     expect(names).toContain('papers_indexers')
     expect(names).not.toContain('prowlarr_search')

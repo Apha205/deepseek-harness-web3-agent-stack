@@ -10,6 +10,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import * as agentHerald from '../src/index.ts'
 import { apply, loadAgentDoc, packageRoot, SECTIONS } from '../src/index.ts'
@@ -214,6 +215,7 @@ describe('section registration', () => {
 describe('assembled prompt (real registry)', () => {
   it('mounts against the real prompt registry and renders Herald first', async () => {
     const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(agentHerald as any, {})
     const assembly = await ctx.systemPrompt.assemble()

@@ -23,7 +23,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import * as storageDomain from '@deepseek-ai/dsh-storage-domain'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as treasury from '../src/index.ts'
 import * as treasuryPolicy from '../src/policy.ts'
@@ -46,7 +46,6 @@ async function mountTreasury(ctx: Context, options: {
   ctx.storage.backend.register('memory', backend)
   ctx.provide(storageBackendServiceKey('memory'), backend)
   await ctx.plugin(storageDomain, { backend: 'memory' })
-  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(TokenMeter)
   await ctx.plugin(treasury, options.treasury ?? {})
   await ctx.plugin(treasuryPolicy, {
@@ -65,9 +64,10 @@ describe('tools/pre-execute gate (through the executor)', () => {
     policy?: Partial<treasuryPolicy.Config>
   }) {
     const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await mountTreasury(ctx, {
       ...options,
       policy: {
@@ -249,9 +249,10 @@ describe('agent/request gate (through the agent loop)', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(AgentLoop, { agents: [] })
     await mountTreasury(ctx, options)
