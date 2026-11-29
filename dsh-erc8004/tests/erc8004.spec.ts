@@ -5,8 +5,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as erc8004 from '../src/index.ts'
 import { buildDefaultCard, Erc8004Backend } from '../src/erc8004.ts'
@@ -19,9 +20,10 @@ async function harness() {
   await ctx.plugin(WalletRuntime as any, {
     wallets: { agent: { chain: 'evm', wallet: 'agent-main', keyRef: 'HAVEN_PRIVATE_KEY' } },
   })
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   // Provide a mock synapse for Filecoin Pin (pdp proofs) — the package now delegates to ctx.synapse
   const mockSynapse: any = {
     store: vi.fn(async (data: Uint8Array) => ({ cid: 'bafybeihhal5hlbylkibniig6j72wdrm7lr4nf6z47natleh2jkyosrg7di', pieceCid: 'bafkpiece123' })),
@@ -252,13 +254,12 @@ describe('exactly-once: timeout-after-broadcast + read-back (real register path)
     await ctx.plugin(WalletRuntime as any, {
       wallets: { agent: { chain: 'evm', wallet: 'agent-main', keyRef: 'HAVEN_PRIVATE_KEY' } },
     })
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
-    const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
     await ctx.plugin(SessionStore)
-    await ctx.plugin(SessionProjectionRegistry)
     const mockSynapse: any = {
       store: vi.fn(async (data: Uint8Array) => ({ cid: CID, pieceCid: 'bafkpiece123' })),
     }

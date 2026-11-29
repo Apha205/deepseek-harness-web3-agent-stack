@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — 2026-11-29
+
+- chore(deps): upgrade harness train to dsh 0.2.3-alpha.3 (cordis
+  4.2.0-alpha.2, schemastery 3.20.0-alpha.2)
+  - `dsh-tool-executor-native` → `dsh-tool-registry-native` in specs;
+    `ctx.tools.schemas()` → `ctx.tools.getAll()`.
+  - Spec harnesses mount `SessionProjectionRegistry` before `SystemPrompt`,
+    which now injects `sessionProjections`.
+  - Requires Node `^24.22.3 || >=26.13.1`. See MIGRATION-0.2.3.md.
+
 ## Unreleased — 2026-11-14
 
 - chore(deps): upgrade harness train to dsh 0.2.2-rc.4

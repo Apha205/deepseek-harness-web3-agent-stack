@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as AcquisitionPlugin from '../src/index.ts'
 import { AcquireService, isDefinitePreQueue, refKeyFor, torrentKeyFor, urlKeyFor } from '../src/acquire.ts'
@@ -621,9 +622,10 @@ async function mount(config: AcquisitionPlugin.Config = {}): Promise<{
   call: (name: string, args: unknown) => Promise<{ isError: boolean; value: unknown; content: ReadonlyArray<{ type: string; text?: string }> }>
 }> {
   const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AcquisitionPlugin, config)
   let n = 0
   const call = async (name: string, args: unknown): Promise<{ isError: boolean; value: unknown; content: ReadonlyArray<{ type: string; text?: string }> }> => {
@@ -643,7 +645,7 @@ function textOf(result: { content: readonly { type: string; text?: string }[] })
 describe('registered tools', () => {
   it('registers both tools under the configured prefix', async () => {
     const { ctx } = await mount({ downloadDir: tmpRoot(), toolPrefix: 'dl' })
-    const names = ctx.tools.schemas().map(schema => schema.name)
+    const names = ctx.tools.getAll().map(tool => tool.name)
     expect(names).toContain('dl_submit')
     expect(names).toContain('dl_status')
     expect(names).not.toContain('acquire_submit')
