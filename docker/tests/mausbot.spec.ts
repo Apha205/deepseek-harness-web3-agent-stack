@@ -185,6 +185,7 @@ describe('MausBot one-hour stream timeouts', () => {
   })
 })
 
+
 describe('acp-stdout-guard', () => {
   it('strips only the guard import flag from NODE_OPTIONS', () => {
     expect(stripImportFromNodeOptions(`${GUARD_MARKER} --max-old-space-size=4096`)).toBe('--max-old-space-size=4096')

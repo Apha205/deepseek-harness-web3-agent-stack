@@ -79,6 +79,7 @@ COPY docker/keys.mjs docker/setup-indexers.mjs \
      docker/mausbot/dsh-acp-wrapper.sh docker/mausbot/acp-stdout-guard.mjs \
      docker/mausbot/no-body-timeout.cjs \
      docker/mausbot/seed-openmausbot.mjs docker/mausbot/mausbot-pair.sh \
+     docker/mausbot/bot-focus.mjs \
      /opt/agent/
 RUN sed -i 's/\r$//' \
       /opt/agent/entrypoint.sh \
@@ -190,7 +191,7 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
        dsh --profile acp --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null \
     && DSH_HOME=/opt/dsh-skel PROWLARR_API_KEY=dummy \
        dsh --profile acp --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null \
-    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-acquisition/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/seed-openmausbot.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot stack import gate: OK')" \
+    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-acquisition/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/seed-openmausbot.mjs'); await import('/opt/agent/bot-focus.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot stack import gate: OK')" \
     && node --require /opt/agent/no-body-timeout.cjs \
        -e "console.log('body-timeout preload gate: OK')" \
     && { dsh --version; \
