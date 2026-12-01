@@ -46,7 +46,7 @@ RUN pip3 install --no-cache-dir --break-system-packages "yt-dlp==${YTDLP_VERSION
 # Prowlarr self-contained build (pinned, no dotnet needed).
 # TARGETARCH is set automatically by BuildKit (amd64/arm64).
 # Prowlarr uses x64 instead of amd64 in their release URLs.
-ARG PROWLARR_VERSION=2.6.5.5623
+ARG PROWLARR_VERSION=3.1.0.5799
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) PROWLARR_ARCH=x64 ;; \
