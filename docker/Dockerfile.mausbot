@@ -39,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp (pinned, pure Python — works on ARM64 and x64).
-ARG YTDLP_VERSION=2026.08.19
+ARG YTDLP_VERSION=2026.11.23
 RUN pip3 install --no-cache-dir --break-system-packages "yt-dlp==${YTDLP_VERSION}" \
     && yt-dlp --version
 
