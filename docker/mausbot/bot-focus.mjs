@@ -21,7 +21,8 @@
  * Disable with OMB_BOT_FOCUS_OFF=1.
  */
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DATA_DIR = process.env.OMB_DATA_DIR || '/data/openmausbot';
 const PORT = Number(process.env.OMB_PORT || 8799);
@@ -114,7 +115,7 @@ async function patchBot(bot) {
   return true;
 }
 
-async function main() {
+export async function main() {
   if (OFF) {
     log('OMB_BOT_FOCUS_OFF=1; skipping');
     return;
@@ -125,7 +126,7 @@ async function main() {
     await new Promise(r => setTimeout(r, POLL_MS));
   }
   if (!(await getHealth())) {
-    log('openmausbot not healthy after', MAX_WAIT_MS, 'ms; giving up');
+    log(`openmausbot not healthy at ${API}/api/health after ${MAX_WAIT_MS} ms; giving up`);
     process.exit(1);
   }
   const repatchUntil = Date.now() + REPATCH_WINDOW_MS;
@@ -155,7 +156,14 @@ async function main() {
   }
 }
 
-main().catch(e => {
-  log('fatal:', e?.message || e);
-  process.exit(1);
-});
+// Only run when executed as a script (supervisord: `node bot-focus.mjs`).
+// The Docker build's import gate and unit tests import this module for its
+// exports; running main() on import would poll a health endpoint that does
+// not exist yet for MAX_WAIT_MS and then process.exit(1) the importer.
+const invokedAsMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedAsMain) {
+  main().catch(e => {
+    log('fatal:', e?.message || e);
+    process.exit(1);
+  });
+}

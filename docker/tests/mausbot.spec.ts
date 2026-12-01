@@ -186,6 +186,18 @@ describe('MausBot one-hour stream timeouts', () => {
 })
 
 
+describe('bot-focus import gate', () => {
+  // Regression: bot-focus.mjs used to run main() on import, so the Docker
+  // build's `await import('/opt/agent/bot-focus.mjs')` gate polled a
+  // not-yet-running OpenMausBot for 180s and process.exit(1)'d the build.
+  it('imports without running main (no health poll, no exit)', async () => {
+    const mod = await import('../mausbot/bot-focus.mjs')
+    expect(typeof mod.main).toBe('function')
+    expect(mod.HAVEN_AGENT_SOUL).toContain('Harold')
+    expect(mod.HAVEN_AGENT_TOOL_DENY).toContain('native:app_settings')
+  }, 10_000)
+})
+
 describe('acp-stdout-guard', () => {
   it('strips only the guard import flag from NODE_OPTIONS', () => {
     expect(stripImportFromNodeOptions(`${GUARD_MARKER} --max-old-space-size=4096`)).toBe('--max-old-space-size=4096')
