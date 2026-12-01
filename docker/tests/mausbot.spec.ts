@@ -178,6 +178,13 @@ describe('no-body-timeout preload', () => {
   })
 })
 
+describe('MausBot one-hour stream timeouts', () => {
+  it('raises the openai-compat streaming idle timeout to one hour', () => {
+    const conf = readFileSync(new URL('../mausbot/supervisord.conf', import.meta.url), 'utf8')
+    expect(conf).toContain('OPENMAUS_OPENAI_COMPAT_IDLE_TIMEOUT_MS="3600000"')
+  })
+})
+
 describe('acp-stdout-guard', () => {
   it('strips only the guard import flag from NODE_OPTIONS', () => {
     expect(stripImportFromNodeOptions(`${GUARD_MARKER} --max-old-space-size=4096`)).toBe('--max-old-space-size=4096')
