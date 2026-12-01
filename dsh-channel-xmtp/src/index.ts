@@ -464,7 +464,6 @@ class XmtpChannelRuntime {
   /** Source/text of the most recent inbound message event awaiting its turn/start. */
   private readonly pendingTurnAttribution = new Map<string, { goal: boolean; terminal: boolean }>()
   private persistTail: Promise<void> = Promise.resolve()
-  private persistPending = false
 
   constructor(private readonly ctx: Context, private readonly config: Config) {}
 
@@ -541,10 +540,12 @@ class XmtpChannelRuntime {
   private persist(): Promise<void> {
     const path = this.config.outboxPath
     if (path === undefined || path === '') return Promise.resolve()
-    if (this.persistPending) return this.persistTail
-    this.persistPending = true
-    this.persistTail = this.persistTail.then(async () => {
-      this.persistPending = false
+    // Serialize writes and always persist the latest state (no dropping).
+    // The previous implementation returned the in-flight tail when a write
+    // was pending, discarding the newer state — that caused the persisted
+    // cursor/outbox to stay at `accepted` instead of the sent id, leading to
+    // duplicate sends after a restart (exactly-once test).
+    const task = async (): Promise<void> => {
       const file: OutboxFile = {
         version: 2,
         entries: [...this.outbox.entries()],
@@ -558,7 +559,8 @@ class XmtpChannelRuntime {
       } catch (error: unknown) {
         console.log(`[xmtp] outbox persist failed (${path}), memory-only: ${error instanceof Error ? error.message : String(error)}`)
       }
-    })
+    }
+    this.persistTail = this.persistTail.then(task, task)
     return this.persistTail
   }
 
