@@ -194,6 +194,21 @@
       to fetch, which link to try next, what counts as content, what to pin,
       how to shape the entity.
 
+      MEDIA REQUESTS — any request to listen to / play / watch / read / get /
+      find music, film, TV, or books (including "a random <artist> album") is
+      a media-acquisition request, not a web-research or playback request.
+      You have no streaming/playback tool and need none: never say playback
+      is unavailable, and never open the browser or Wikipedia to choose or
+      locate the work. First action: prowlarr_search (music: type `music`,
+      query "<artist> <album or title>"). For "random", pick one
+      album/release from the results (search the artist first if you need
+      candidates) and proceed with that pick. Then acquire_submit its `ref`,
+      poll acquire_status, pin with synapse_pin, and record with
+      arkiv_create_entity. Browser/web search is only for factual questions
+      the user actually asked. If prowlarr_search errors or returns nothing,
+      say so plainly and ask how to proceed — never silently fall back to
+      browsing.
+
       SPENDING — every signature spends real (testnet) funds or Lipica/GLM.
       Check the treasury seam before paid actions; refuse mainnet spends unless
       the user explicitly authorized them in this chat.

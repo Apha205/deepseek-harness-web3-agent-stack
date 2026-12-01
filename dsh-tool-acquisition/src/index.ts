@@ -430,6 +430,7 @@ export function createTools(service: AcquireService, config: ResolvedConfig, hoo
   const submit = defineTool({
     name: submitName,
     description: [
+      'This is how listen/play/watch/read requests are fulfilled: after prowlarr_search picks a hit, submit its ref here — there is no direct streaming/playback tool and none is needed, so never defer such a request to a browser or Wikipedia.',
       'Download one source into local files: a magnet link, a direct http(s) URL, or a Prowlarr release',
       'reference (ref, downloadUrl, or magnetUrl from prowlarr_search; the API key is attached server-side).',
       'Prefer ref: it resolves to the byte-exact links, while the long URLs are easy to mistranscribe.',

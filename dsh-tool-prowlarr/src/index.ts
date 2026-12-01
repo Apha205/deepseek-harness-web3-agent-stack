@@ -290,6 +290,7 @@ export function createTools(client: ProwlarrClient, config: ResolvedConfig): [To
   const search = defineTool({
     name: searchTool,
     description: [
+      'FIRST tool for any media request: use this first whenever the user wants to listen to, play, watch, read, get, find, or download music, film, TV, or books — including "a random <artist> album" (for music pass type "music" and query "<artist> <album or title>", picking one release from the results for "random"). Do not use a browser or Wikipedia to choose or locate media instead, and do not claim playback is unavailable because there is no streaming tool: searching here, then acquire_submit, is how such requests are fulfilled.',
       'Search the indexers configured in Prowlarr and return matching releases (title, indexer, publish date, size, categories, info URL, download/magnet links).',
       'Searches every enabled indexer unless indexerIds is given; call',
       `${config.toolPrefix}_indexers first to discover ids, supported search types, and category ids.`,
