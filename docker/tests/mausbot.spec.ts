@@ -14,7 +14,7 @@ import {
   seedOpenMausBotConfig,
   shellQuote,
   writeModelEnv,
-} from '../mausbot/seed-openmausbot.mjs'
+} from '../mausbot/seed-openmausbot-core.mjs'
 
 const tempDirs: string[] = []
 
@@ -187,11 +187,12 @@ describe('MausBot one-hour stream timeouts', () => {
 
 
 describe('bot-focus import gate', () => {
-  // Regression: bot-focus.mjs used to run main() on import, so the Docker
-  // build's `await import('/opt/agent/bot-focus.mjs')` gate polled a
-  // not-yet-running OpenMausBot for 180s and process.exit(1)'d the build.
+  // Regression: bot-focus logic used to run main() on import, so the Docker
+  // build's import gate polled a not-yet-running OpenMausBot for 180s and
+  // process.exit(1)'d the build. The core module must stay side-effect free;
+  // only the thin bot-focus.mjs entry may execute, and nothing imports it.
   it('imports without running main (no health poll, no exit)', async () => {
-    const mod = await import('../mausbot/bot-focus.mjs')
+    const mod = await import('../mausbot/bot-focus-core.mjs')
     expect(typeof mod.main).toBe('function')
     expect(mod.HAVEN_AGENT_SOUL).toContain('Harold')
     expect(mod.HAVEN_AGENT_TOOL_DENY).toContain('native:app_settings')
