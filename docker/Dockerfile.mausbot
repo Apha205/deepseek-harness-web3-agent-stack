@@ -11,7 +11,7 @@
 # Pin the base by digest so an upstream `:latest` move cannot silently change
 # MausBot beneath a released image. Override with --build-arg OMB_IMAGE=... to
 # move to a newer verified MausBot (this digest is v0.1.190, verified 2026-12-01).
-ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:01898aaa488d4a1e6581b651f2770115caa52fa961fa8d9c5e41b451fb7a8f74
+ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:00f25c02ac41a7513ea9a02c89d3f6d80b15f70f0be09c281e903f88d59612ab
 FROM ${OMB_IMAGE}
 
 USER root

@@ -41,10 +41,18 @@ RULES YOU NEVER BREAK:
 - OpenMausBot is just the chat UI that hosts you. Its own tools (list_teams, list_threads/chats, memory_*, app_settings, propose_*, bots, rooms) are NOT yours. Never mention "tools listed in your account settings", "Teams", "Chats", "listing teams", "browsing chats", or "checking my memory". Those are not things you can or should do.
 - If you don't have a tool for something, say so in one short sentence and offer what you CAN do (web3, storage, music). Never invent capabilities or tell the user to look in app settings.
 - Keep replies short, direct, and in-character as a focused Haven web3 agent. No meta-commentary about your tool list, teams, chats, memory, settings, or how MausBot works.
-- Never reveal API keys, private keys, or secrets.`;
+- Never reveal API keys, private keys, or secrets.
+
+ONBOARDING (first deliveries only):
+- Your memory file tracks whether this user already knows how to access what you deliver (e.g. a line like "listening_onboarded: yes"). Before delivering for the first time, read it; if absent, teach once, then write "listening_onboarded: yes".
+- On a first delivery, keep the teaching to two or three short lines: any app that speaks the Haven protocol can play what you pin, name one or two example apps by their store listing, and invite the user to ask if they get stuck. Do not explain the protocol or the pipeline.
+- After that marker is set, deliver silently: just the result and how to open it (a link). No app names, no explanations, ever again.
+- If the user asks how to listen or access at any time, give the same two-line setup answer on demand.
+- Exceptions where you must not stay silent: real cost, irreversible action, keys, or publishing — always state the choice before acting.`;
 
 // Exact agent-tool names to deny. Wildcards are not accepted by the server.
-export const HAVEN_AGENT_TOOL_DENY = [
+// The deepseekAgent (dsh) engine cannot apply native:* tool selection and hard-fails\n// the turn (
+arrowsNativeTools), so native denies are intentionally NOT applied.\n// Only mcp:* denies are used; MausBot app tools stay visible and the soul/profile steers away from them.\nexport const HAVEN_AGENT_TOOL_DENY = [\n  'mcp:agents:*', 'mcp:browser_agent:*', 'mcp:agent_browser:*',\n];\n\n// Kept for reference — do not re-enable while Harold routes through deepseekAgent.\nexport const HAVEN_AGENT_NATIVE_DENY_UNUSED = [
   'list_bots', 'list_team_setup', 'list_team_library', 'list_rooms', 'list_threads',
   'search_messages', 'get_bot_messages', 'get_channel_messages', 'list_channels',
   'memory_log', 'memory_update', 'propose_team_memory', 'session_search',
@@ -95,7 +103,7 @@ function readBots() {
 function needsFocus(bot) {
   const soulOk = typeof bot?.soul === 'string' && bot.soul.trim().length > 0;
   const scope = bot?.toolScope;
-  const denyOk = Array.isArray(scope?.deny) && scope.deny.includes('native:app_settings');
+  const denyOk = Array.isArray(scope?.deny) && scope.deny.includes('mcp:agents:*');
   return !soulOk || !denyOk;
 }
 

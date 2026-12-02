@@ -68,13 +68,25 @@
         // point LMSTUDIO_BASE_URL at a LAN host once its TCP 1234 is reachable.
         providers.lmstudio = {
           ...hardening,
+          // Local LM Studio needs no key; this ref exists only because pi-ai
+          // requires a key for every openai-completions route. Store any
+          // non-empty dummy in $DSH_HOME/.credentials.yaml (entrypoint seeds
+          // LMSTUDIO_API_KEY for fresh volumes).
+          apiKeyEnv: 'LMSTUDIO_API_KEY',
           baseURL: process.env.LMSTUDIO_BASE_URL || 'http://host.wslc.internal:1234/v1',
           api: 'openai-completions',
-          models: [{
-            id: process.env.LMSTUDIO_MODEL_ID || 'bonsai27b',
-            contextWindow: Number(process.env.LMSTUDIO_CONTEXT_WINDOW) || 65536,
-            maxTokens: Number(process.env.LMSTUDIO_MAX_OUTPUT_TOKENS) || 32768,
-          }],
+          models: [
+            {
+              id: process.env.LMSTUDIO_MODEL_ID || 'bonsai27b',
+              contextWindow: Number(process.env.LMSTUDIO_CONTEXT_WINDOW) || 65536,
+              maxTokens: Number(process.env.LMSTUDIO_MAX_OUTPUT_TOKENS) || 32768,
+            },
+            {
+              id: 'inlking2',
+              contextWindow: 126720,
+              maxTokens: 32768,
+            },
+          ],
         };
         return providers;
       })()

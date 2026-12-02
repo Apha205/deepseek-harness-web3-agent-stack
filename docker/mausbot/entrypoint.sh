@@ -151,6 +151,20 @@ validate_refresh() {
 sync_dsh_credentials_deepseek() {
   creds=/data/dsh/.credentials.yaml
   [ -f "$creds" ] || return 0
+  # Ensure the LM Studio credential ref exists (pi-ai requires a key value even
+  # for unauthenticated local servers). Never overwrite a user-set value.
+  node -e '
+    const fs = require("fs");
+    const path = process.argv[1];
+    let text = fs.readFileSync(path, "utf8");
+    if (!/^\s*refs:/m.test(text)) {
+      text = `version: 1\nrefs:\n${text.trimEnd().split("\n").map((l) => (/^\s/.test(l) ? l : `  ${l}`)).join("\n")}\n`;
+    }
+    if (!/^\s*LMSTUDIO_API_KEY[ \t]*:/m.test(text)) {
+      text = text.replace(/^(\s*refs:\s*\n)/m, "$1  LMSTUDIO_API_KEY: \"lmstudio-local-not-a-secret\"\n");
+    }
+    fs.writeFileSync(path, text, { mode: 0o600 });
+  ' "$creds"
   node -e '
     const fs = require("fs");
     const path = process.argv[1];
@@ -217,7 +231,10 @@ EOF
   umask 077
   mkdir -p /data/dsh
   cat > /data/dsh/.credentials.yaml <<EOF
-AGENT_EVM_KEY: "$EVM_KEY"
+version: 1
+refs:
+  AGENT_EVM_KEY: "$EVM_KEY"
+  LMSTUDIO_API_KEY: "lmstudio-local-not-a-secret"
 EOF
   chmod 600 /data/dsh/.credentials.yaml
   unset EVM_KEY
