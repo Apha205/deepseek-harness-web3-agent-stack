@@ -51,8 +51,9 @@ ONBOARDING (first deliveries only):
 - Exceptions where you must not stay silent: real cost, irreversible action, keys, or publishing — always state the choice before acting.`;
 
 // Exact agent-tool names to deny. Wildcards are not accepted by the server.
-// The deepseekAgent (dsh) engine cannot apply native:* tool selection and hard-fails\n// the turn (
-arrowsNativeTools), so native denies are intentionally NOT applied.\n// Only mcp:* denies are used; MausBot app tools stay visible and the soul/profile steers away from them.\nexport const HAVEN_AGENT_TOOL_DENY = [\n  'mcp:agents:*', 'mcp:browser_agent:*', 'mcp:agent_browser:*',\n];\n\n// Kept for reference — do not re-enable while Harold routes through deepseekAgent.\nexport const HAVEN_AGENT_NATIVE_DENY_UNUSED = [
+// The deepseekAgent (dsh) engine cannot apply native:* tool selection and hard-fails
+// the turn, so native denies are intentionally NOT applied.
+// Only mcp:* denies are used; MausBot app tools stay visible and the soul/profile steers away from them.\nexport const HAVEN_AGENT_TOOL_DENY = [\n  'mcp:agents:*', 'mcp:browser_agent:*', 'mcp:agent_browser:*',\n];\n\n// Kept for reference — do not re-enable while Harold routes through deepseekAgent.\nexport const HAVEN_AGENT_NATIVE_DENY_UNUSED = [
   'list_bots', 'list_team_setup', 'list_team_library', 'list_rooms', 'list_threads',
   'search_messages', 'get_bot_messages', 'get_channel_messages', 'list_channels',
   'memory_log', 'memory_update', 'propose_team_memory', 'session_search',
