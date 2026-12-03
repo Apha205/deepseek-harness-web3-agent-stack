@@ -195,7 +195,9 @@ describe('bot-focus import gate', () => {
     const mod = await import('../mausbot/bot-focus-core.mjs')
     expect(typeof mod.main).toBe('function')
     expect(mod.HAVEN_AGENT_SOUL).toContain('Harold')
-    expect(mod.HAVEN_AGENT_TOOL_DENY).toContain('native:app_settings')
+    // deepseekAgent (dsh) hard-fails on native:* denies, so only mcp:* tools are denied.
+    expect(mod.HAVEN_AGENT_TOOL_DENY).toContain('mcp:agents:*')
+    expect(mod.HAVEN_AGENT_TOOL_DENY.every(name => name.startsWith('mcp:'))).toBe(true)
   }, 10_000)
 })
 
