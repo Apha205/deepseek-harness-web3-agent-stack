@@ -194,6 +194,9 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
        dsh --profile acp --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null \
     && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-acquisition/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot stack import gate: OK')" \
     && node --check /opt/agent/seed-openmausbot.mjs && node --check /opt/agent/bot-focus.mjs \
+    && node --check /opt/agent/seed-openmausbot-core.mjs \
+    && node --check /opt/agent/bot-focus-core.mjs \
+    && node --check /opt/agent/acp-stdout-guard.mjs \
     && node --require /opt/agent/no-body-timeout.cjs \
        -e "console.log('body-timeout preload gate: OK')" \
     && { dsh --version; \
