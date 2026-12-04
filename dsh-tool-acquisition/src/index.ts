@@ -423,7 +423,7 @@ export function formatAcquire(value: AcquireResult, statusTool: string, pendingT
   }
   if (value.error !== undefined) lines.push(`error: ${value.error}`)
   if (value.state === 'queued' || value.state === 'downloading') {
-    lines.push(`Poll with ${statusTool} (handle "${value.handle}") until completed.`)
+    lines.push(`Handle "${value.handle}". Do not call ${statusTool} in a loop; the host will wake this session when the download reaches a terminal state. Use ${statusTool} only when you need an on-demand check.`)
     if (pendingTool !== undefined) {
       lines.push(`If this handle is lost (compaction or long context), call ${pendingTool} to rediscover this session's pending downloads without the exact handle.`)
     }
