@@ -7,7 +7,7 @@
 # or process env — NEVER baked here.
 
 # ── Models (custom OpenAI-compatible `spark` when MODEL_BASE_URL is set,
-#    otherwise native `deepseek-official`; plus selectable `lmstudio`) ────
+#    otherwise native `deepseek-official`) ───────────────────────────────
 # `spark` is deliberately hardened for generic OpenAI-compatible servers:
 #   - pi-ai's `store` default is on for unknown hosts; Upstage 400s on it.
 #   - its `developer` role default and `max_completion_tokens` field break
@@ -64,30 +64,6 @@
             }],
           };
         }
-        // Additional selectable local model (LM Studio). wslc-friendly default;
-        // point LMSTUDIO_BASE_URL at a LAN host once its TCP 1234 is reachable.
-        providers.lmstudio = {
-          ...hardening,
-          // Local LM Studio needs no key; this ref exists only because pi-ai
-          // requires a key for every openai-completions route. Store any
-          // non-empty dummy in $DSH_HOME/.credentials.yaml (entrypoint seeds
-          // LMSTUDIO_API_KEY for fresh volumes).
-          apiKeyEnv: 'LMSTUDIO_API_KEY',
-          baseURL: process.env.LMSTUDIO_BASE_URL || 'http://host.wslc.internal:1234/v1',
-          api: 'openai-completions',
-          models: [
-            {
-              id: process.env.LMSTUDIO_MODEL_ID || 'bonsai27b',
-              contextWindow: Number(process.env.LMSTUDIO_CONTEXT_WINDOW) || 65536,
-              maxTokens: Number(process.env.LMSTUDIO_MAX_OUTPUT_TOKENS) || 32768,
-            },
-            {
-              id: 'inlking2',
-              contextWindow: 126720,
-              maxTokens: 32768,
-            },
-          ],
-        };
         return providers;
       })()
 
@@ -225,10 +201,17 @@
       there are always allowed; never point them at real mainnet.
 
       MEDIA PIPELINE — search with prowlarr_search, fetch with acquire_submit
-      (poll acquire_status), or shell out: `yt-dlp` and `ffmpeg` are installed,
-      plus Prowlarr (:9696) and qBittorrent (:8080) on container localhost.
-      Pin finished files with synapse_pin, then record them with
-      arkiv_create_entity. You own every handoff decision: which hit to fetch,
+      (non-blocking; the host wakes this session when the download reaches a
+      terminal state — never poll acquire_status in a loop), or shell out:
+      `yt-dlp` and `ffmpeg` are installed, plus Prowlarr (:9696) and
+      qBittorrent (:8080) on container localhost.
+      COMPLETION — a download is NOT complete when the file lands. Complete
+      means the user can access the content in its encrypted form on IPFS:
+      seal with aol_seal, pin with synapse_pin, record with arkiv_create_entity.
+      When the host wakes you with a completed handle, run that chain from the
+      durable state and report the access details — never stop at a bare file
+      path, and never declare done before the user could actually retrieve it.
+      You own every handoff decision: which hit to fetch,
       which link to try next, what counts as content, what to pin, how to
       shape the entity.
 
