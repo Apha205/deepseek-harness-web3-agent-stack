@@ -48,7 +48,10 @@ export interface PendingWatcherOptions {
 export function wakeText(record: StoredAcquisition, result: { handle: string; state: string; files: readonly { path: string }[]; error?: string }): string {
   if (result.state === 'completed') {
     const files = result.files.map(file => `- ${file.path}`).join('\n')
-    return `Your background download "${record.title}" (handle ${result.handle}) completed${files ? `:\n${files}` : '.'} Poll acquire_status with handle "${result.handle}" if you need the full result.`
+    return [
+      `Your background download "${record.title}" (handle ${result.handle}) completed${files ? `:\n${files}` : '.'}`,
+      `Files are container-local, not user-accessible until shipped. Run Prepare → Seal → Pin → Catalog → Announce from durable state.`,
+    ].join('\n')
   }
   if (result.state === 'failed' || result.state === 'missing') {
     const why = result.error ?? 'download failed'
