@@ -17,6 +17,7 @@ torrent engine and no Usenet backend.
 |---|---|---|
 | `<prefix>_submit` | execute | Download one source; returns an opaque handle + first state |
 | `<prefix>_status` | read | Poll a handle; finalizes (select + import) on completion |
+| `<prefix>_pending` | read | Rediscover this session's pending downloads without the exact handle |
 
 Submit takes exactly one source: `magnet`, `url`, or Prowlarr
 `downloadUrl`/`magnetUrl` (the redacted form from `prowlarr_search` is
@@ -44,6 +45,45 @@ torrent when it queued and failing over only when it provably did not (a
 backend that cannot answer either yields an uncertain record plus an
 ambiguous error — poll `<prefix>_status`, never resubmit elsewhere).
 Failed/missing records stay retryable under a new handle.
+
+## Forgotten handles (telephone recovery)
+
+Tool results reach the model only as rendered text. When compaction (or
+ordinary long-turn decay) drops the exact handle from that text, polling
+is impossible and the turn stalls until the XMTP watchdog cancels it.
+The handle itself is not lost — the host-side store still has it.
+
+- **Recovery over recall.** `<prefix>_pending` ("list my pending
+  acquisitions") rediscovers the caller's pending work without the exact
+  handle. Every pending record is refreshed from its backend, so progress
+  is live and a record that completed while the handle was forgotten
+  finalizes there. Terminal records are never listed. When several
+  items are pending all are returned (newest first) and the caller
+  picks by title — a candidate is never guessed.
+- **The model is told to check it.** A pending store alone never helps.
+  The instruction appears on every surface the model reads: both tool
+  descriptions, the pending tool's description ("call this when you
+  lost a handle"), and the rendered submit/status text ("call
+  `_pending` to rediscover"). Shorter handles (`acq_` + 12 hex) and
+  clearer text are defence-in-depth, not the fix.
+- **Session-scoped.** Each record is stamped with the submitting
+  session's id; only that session may list or poll it. Another
+  session's handle reports as `ACQUIRE_NOT_FOUND` and cross-session
+  content dedup starts fresh instead of leaking the handle. Pre-session
+  (ownerless) records stay globally visible for migration.
+- **Host drives completion (push).** Two host-backed paths reach the
+  terminal state and either suffices: pull (the model polls
+  `_status` / `_pending` against the host store) and push (with
+  `ctx.agents` present, a watcher scans every session's pending work,
+  `watcherPollMs` default 10s, and wakes the owning session with a
+  follow-up turn on terminal transitions, plus results completed while
+  the session was away, re-injected on `agent/created`). A
+  stall-cancelled turn therefore recovers through the wake — a fresh
+  turn, never an auto-retry of the cancelled one (its tools may have
+  partially acted). Without the agents seam there is no session to
+  wake; pull works regardless. <br>Bundle stays isolated:
+  `inject = ['tools']` only; the agents and llm seams are optional
+  (`ctx.reflect.get`).
 
 ## Configuration
 

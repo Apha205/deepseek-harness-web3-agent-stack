@@ -2,7 +2,7 @@
  * Download/acquisition tools for dsh: the missing arm between
  * `prowlarr_search` and `synapse_pin`.
  *
- * Registers two tools (names prefixed by `toolPrefix`):
+ * Registers three tools (names prefixed by `toolPrefix`):
  *
  * - `<prefix>_submit` — download one source: a magnet link, a direct
  *   http(s) URL, or a Prowlarr release reference (`downloadUrl` /
@@ -11,6 +11,17 @@
  *   under guardrails. Returns an opaque handle plus the first state.
  * - `<prefix>_status` — poll a handle; finalizes (select + import) when
  *   the client reports completion. Handles persist across restarts.
+ * - `<prefix>_pending` — rediscover this session's pending downloads
+ *   without the exact handle (the telephone-recovery path when
+ *   compaction or context decay drops the handle from the transcript).
+ *
+ * Handles are session-scoped ({@link AcquireService} stamps the
+ * submitting agent's session id): only the owning session may list or
+ * poll a handle. Two host-backed paths reach the terminal state and
+ * either suffices: pull (the model polls `_status` / `_pending`
+ * against the host-side store) and push (the watcher wakes the owning
+ * session on terminal transitions). Neither depends on the other or on
+ * the model remembering; the host-side store is the source of truth.
  *
  * Secrets (Prowlarr key, client passwords) live in config or env and are
  * never exposed to the model: tool outputs carry redacted URLs and local
@@ -33,7 +44,7 @@ import { AcquisitionError } from './errors.ts'
 import { describeUrl } from './redact.ts'
 import type { ImportMode, SelectMode, TorrentClientName } from './types.ts'
 import { TORRENT_CLIENTS } from './types.ts'
-import type { AcquireResult } from './types.ts'
+import type { AcquireResult, PendingList } from './types.ts'
 
 export { AcquireService } from './acquire.ts'
 export type { AcquireServiceOptions, AcquireSubmitInput } from './acquire.ts'
@@ -50,6 +61,7 @@ export * from './transmission.ts'
 export * from './selection.ts'
 export * from './importer.ts'
 export * from './store.ts'
+export * from './watcher.ts'
 
 /** Cordis plugin name. */
 export const name = 'tool-acquisition'
@@ -135,6 +147,13 @@ export interface Config {
   defaultWaitMs?: number
   /** Hard upper bound on `waitMs` (ms). */
   maxWaitMs?: number
+  /**
+   * Host-driven completion watcher (push): scan interval in ms.
+   * Active only when `ctx.agents` is present (there is no session to
+   * wake without it; pull works regardless). Defaults to 10_000.
+   * `0` disables push; pull still carries all work.
+   */
+  watcherPollMs?: number
 }
 
 const TOOL_PREFIX_PATTERN = /^[a-z][a-z0-9_]{0,31}$/
@@ -174,6 +193,7 @@ export const Config: z<Config> = z.object({
   pollIntervalMs: z.number().step(1).min(100),
   defaultWaitMs: z.number().step(1).min(0),
   maxWaitMs: z.number().step(1).min(0),
+  watcherPollMs: z.number().step(1).min(0),
 })
 
 /** Fully defaulted configuration used by the tools. */
@@ -212,6 +232,7 @@ export interface ResolvedConfig {
   pollIntervalMs: number
   defaultWaitMs: number
   maxWaitMs: number
+  watcherPollMs: number
 }
 
 const SELECT_MODES: ReadonlyArray<string> = ['all', 'largest']
@@ -274,6 +295,7 @@ export function resolveConfig(config: Config, env: (name: string) => string | un
     pollIntervalMs: config.pollIntervalMs ?? 2_000,
     defaultWaitMs: config.defaultWaitMs ?? 30_000,
     maxWaitMs: config.maxWaitMs ?? 280_000,
+    watcherPollMs: config.watcherPollMs ?? 10_000,
   }
 }
 
@@ -346,12 +368,36 @@ const acquireResultSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    handle: { type: 'string', required: true, description: 'Opaque handle for acquire_status' },
+    handle: { type: 'string', required: true, description: 'Opaque handle for acquire_status (recoverable via acquire_pending if lost)' },
     state: { type: 'string', enum: ['queued', 'downloading', 'completed', 'failed', 'missing'], required: true },
     progress: { type: 'number', required: true, description: '0..1' },
     files: { type: 'array', items: acquiredFileSchema, required: true },
     error: { type: 'string' },
     backend: { type: 'string', description: 'qbittorrent, transmission, or absent for direct fetches' },
+  },
+} as const
+
+const pendingAcquisitionSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    handle: { type: 'string', required: true, description: 'Opaque handle for acquire_status' },
+    title: { type: 'string', required: true },
+    state: { type: 'string', enum: ['queued', 'downloading'], required: true },
+    progress: { type: 'number', required: true, description: '0..1' },
+    backend: { type: 'string' },
+    createdAt: { type: 'string', required: true },
+    updatedAt: { type: 'string', required: true },
+    ageMs: { type: 'integer', required: true },
+    error: { type: 'string' },
+  },
+} as const
+
+const pendingListSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    pending: { type: 'array', items: pendingAcquisitionSchema, required: true },
   },
 } as const
 
@@ -370,7 +416,7 @@ export function formatSize(bytes: number): string {
 }
 
 /** Model-facing text for a submit/poll result. */
-export function formatAcquire(value: AcquireResult, statusTool: string): string {
+export function formatAcquire(value: AcquireResult, statusTool: string, pendingTool?: string): string {
   const lines = [`${value.handle}: ${value.state} (${Math.round(value.progress * 100)}%)${value.backend !== undefined ? ` via ${value.backend}` : ''}`]
   for (const file of value.files) {
     lines.push(`- ${file.path} (${formatSize(file.size)}, ${file.mime})`)
@@ -378,7 +424,23 @@ export function formatAcquire(value: AcquireResult, statusTool: string): string 
   if (value.error !== undefined) lines.push(`error: ${value.error}`)
   if (value.state === 'queued' || value.state === 'downloading') {
     lines.push(`Poll with ${statusTool} (handle "${value.handle}") until completed.`)
+    if (pendingTool !== undefined) {
+      lines.push(`If this handle is lost (compaction or long context), call ${pendingTool} to rediscover this session's pending downloads without the exact handle.`)
+    }
   }
+  return lines.join('\n')
+}
+
+/** Model-facing text for a pending (rediscovery) result. */
+export function formatPending(value: PendingList, statusTool: string): string {
+  if (value.pending.length === 0) return 'No pending downloads. If a download was started but is not listed, it is already terminal (completed/failed) — poll its handle directly to replay the result.'
+  const lines: string[] = [`${value.pending.length} pending download(s) for this session (newest first):`]
+  for (const item of value.pending) {
+    const age = item.ageMs > 60_000 ? `${Math.round(item.ageMs / 60_000)}m ago` : `${Math.round(item.ageMs / 1000)}s ago`
+    lines.push(`- ${item.handle}: "${item.title}" ${item.state} (${Math.round(item.progress * 100)}%)${item.backend !== undefined ? ` via ${item.backend}` : ''} — started ${age}`)
+    if (item.error !== undefined) lines.push(`  note: ${item.error}`)
+  }
+  lines.push(`Poll the one you mean with ${statusTool} (handle "<id>" above). When several are pending, pick by title — never guess.`)
   return lines.join('\n')
 }
 
@@ -415,17 +477,26 @@ export interface CreateToolsHooks {
   ensureSubmitHook?: () => void
 }
 
+/** Caller session id from a tool execution (`String(agent.id)`; `undefined` for agentless calls). */
+export function sessionIdOf(exec: { agent?: { id?: unknown } }): string | undefined {
+  const id = exec.agent?.id
+  if (id === undefined || id === null) return undefined
+  const text = String(id)
+  return text !== '' ? text : undefined
+}
+
 /**
- * Build the two tool definitions over one service and resolved config.
+ * Build the three tool definitions over one service and resolved config.
  * Exposed for tests and for hosts that register tools themselves.
  * @param service - acquisition service.
  * @param config - resolved config.
  * @param hooks - optional exactly-once hook registrar (wired by `apply`).
- * @returns `[submitTool, statusTool]`.
+ * @returns `[submitTool, statusTool, pendingTool]`.
  */
-export function createTools(service: AcquireService, config: ResolvedConfig, hooks?: CreateToolsHooks): [ToolDefinition, ToolDefinition] {
+export function createTools(service: AcquireService, config: ResolvedConfig, hooks?: CreateToolsHooks): [ToolDefinition, ToolDefinition, ToolDefinition] {
   const submitName = `${config.toolPrefix}_submit`
   const statusName = `${config.toolPrefix}_status`
+  const pendingName = `${config.toolPrefix}_pending`
 
   const submit = defineTool({
     name: submitName,
@@ -436,6 +507,7 @@ export function createTools(service: AcquireService, config: ResolvedConfig, hoo
       'Prefer ref: it resolves to the byte-exact links, while the long URLs are easy to mistranscribe.',
       'Torrents download via a torrent client; direct files are fetched with guardrails.',
       `Returns an opaque handle. When the state is queued/downloading, poll ${statusName}.`,
+      `If you ever lose the handle (compaction, long context), call ${pendingName} to rediscover this session's pending downloads without the exact handle — never guess or respell it.`,
     ].join(' '),
     parameters: {
       magnet: { type: 'string', description: 'Magnet URI (exactly one source per call)' },
@@ -448,7 +520,7 @@ export function createTools(service: AcquireService, config: ResolvedConfig, hoo
     },
     output: {
       schema: acquireResultSchema,
-      render: (_args, value) => [{ type: 'text', text: formatAcquire(value as AcquireResult, statusName) }],
+      render: (_args, value) => [{ type: 'text', text: formatAcquire(value as AcquireResult, statusName, pendingName) }],
       presentationMeta: (_args, value) => {
         const result = value as AcquireResult
         return { state: result.state, files: result.files.length }
@@ -482,6 +554,7 @@ export function createTools(service: AcquireService, config: ResolvedConfig, hoo
           ...(input.waitMs !== undefined ? { waitMs: Math.min(input.waitMs, config.maxWaitMs) } : {}),
         },
         exec.signal,
+        sessionIdOf(exec),
       )
       console.log(`[${submitName}] done handle=${submitted.handle} state=${submitted.state} files=${submitted.files.length}${submitted.error !== undefined ? ` error=${submitted.error.slice(0, 120)}` : ''}`)
       return submitted
@@ -494,13 +567,14 @@ export function createTools(service: AcquireService, config: ResolvedConfig, hoo
       'Poll an acquisition handle from',
       `${submitName}. Finalizes (selects and imports content files) when the download completes.`,
       'Handles persist across restarts; terminal states replay their stored result.',
+      `Handles are session-scoped: another session's handle reports as unknown. If you lost your handle, call ${pendingName} instead of guessing it.`,
     ].join(' '),
     parameters: {
-      handle: { type: 'string', required: true, description: 'Opaque handle from acquire_submit' },
+      handle: { type: 'string', required: true, description: 'Opaque handle from acquire_submit (or acquire_pending)' },
     },
     output: {
       schema: acquireResultSchema,
-      render: (_args, value) => [{ type: 'text', text: formatAcquire(value as AcquireResult, statusName) }],
+      render: (_args, value) => [{ type: 'text', text: formatAcquire(value as AcquireResult, statusName, pendingName) }],
     },
     timeoutMs: config.clientTimeoutMs + 60_000,
     isConcurrencySafe: () => true,
@@ -508,13 +582,118 @@ export function createTools(service: AcquireService, config: ResolvedConfig, hoo
     async execute(args, exec) {
       const handle = (args as { handle?: string }).handle ?? ''
       if (handle === '') invalid('handle must not be empty')
-      const result: AcquireResult = await service.status(handle, exec.signal)
+      const result: AcquireResult = await service.status(handle, exec.signal, sessionIdOf(exec))
       console.log(`[${statusName}] handle=${handle} state=${result.state} progress=${result.progress} files=${result.files.length}`)
       return result
     },
   })
 
-  return [submit, status]
+  const pending = defineTool({
+    name: pendingName,
+    description: [
+      'Rediscover pending downloads owned by THIS session without the exact handle.',
+      'Call this when you lost a handle (compaction, long context, restart), when a turn was cancelled, or when you are unsure what is still downloading.',
+      'Returns every non-terminal (queued/downloading) acquisition for this session, newest first, with fresh backend progress; terminal work is never listed.',
+      `Poll the matching handle with ${statusName}. When several are pending, pick by title — never guess. Another session's handles are never listed.`,
+    ].join(' '),
+    parameters: {},
+    output: {
+      schema: pendingListSchema,
+      render: (_args, value) => [{ type: 'text', text: formatPending(value as PendingList, statusName) }],
+      presentationMeta: (_args, value) => ({ pending: (value as PendingList).pending.length }),
+    },
+    timeoutMs: config.clientTimeoutMs + 60_000,
+    isConcurrencySafe: () => true,
+    presentCall: () => ({ card: 'generic', title: 'Pending downloads', kind: 'read' }),
+    async execute(_args, exec) {
+      const list: PendingList = await service.pending(sessionIdOf(exec), Date.now(), exec.signal)
+      console.log(`[${pendingName}] pending=${list.pending.length}`)
+      return list
+    },
+  })
+
+  return [submit, status, pending]
+}
+
+/**
+ * Completion-watcher wiring (push, host-driven): with `ctx.agents`
+ * present, wake each owning session when its download reaches a terminal
+ * state, and re-inject recently-terminal results when a session is
+ * (re)created. Without the seam or with `watcherPollMs: 0`, pull carries
+ * the work. No step here depends on the model remembering, being told to
+ * poll, or choosing to plan: the host finalizes, the host wakes.
+ * @param ctx - plugin context (sees `tools`, optionally `agents`).
+ * @param service - acquisition service.
+ * @param resolved - resolved config.
+ * @returns the watcher (for disposal/diagnostics), or `undefined` when dormant.
+ */
+export function startWatcher(ctx: Context, service: AcquireService, resolved: ResolvedConfig): { stop(): void } | undefined {
+  if (resolved.watcherPollMs <= 0) {
+    console.log('[tool-acquisition] completion watcher disabled (watcherPollMs=0); pull (status/pending) carries all work')
+    return undefined
+  }
+  // `ctx.agents` is optional: bundles stay isolated. Without an agent
+  // stack there is no session to wake and pull alone carries the work —
+  // by scope, not by degradation (same pattern as the exactly-once hook
+  // above — never an `inject` requirement).
+  const get = (name: string): unknown => {
+    try {
+      const reflected = (ctx as unknown as { reflect?: { get?: (n: string) => unknown } }).reflect?.get?.(name)
+      if (reflected !== undefined && reflected !== null) return reflected
+      return (ctx as unknown as { get?: (n: string) => unknown }).get?.(name)
+    } catch {
+      return undefined
+    }
+  }
+  const agents = get('agents') as { get: (id: string) => { followup?: (msg: unknown) => unknown } | undefined } | undefined
+  if (agents === undefined || agents === null || typeof agents.get !== 'function') {
+    console.log('[tool-acquisition] completion watcher off (no agents seam); pull (status/pending) carries all work')
+    return undefined
+  }
+  const wake = async (sessionId: string, text: string): Promise<void> => {
+    const agent = agents.get(sessionId) as { followup?: (msg: unknown) => unknown } | undefined
+    if (agent === undefined || typeof agent.followup !== 'function') return
+    // The wake is built through the llm seam's own constructor. Without
+    // it there is nothing valid to send, so log loudly and skip — never
+    // hand the agent a hand-rolled message that skips validation.
+    let message: unknown
+    const llm = get('llm') as { createUserMessage?: (input: { content: unknown; source: unknown }) => unknown } | undefined
+    if (llm !== undefined && typeof llm.createUserMessage === 'function') {
+      message = llm.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+    } else {
+      try {
+        const mod = (await import('@deepseek-ai/dsh-llm')) as { createUserMessage?: (input: { content: unknown; source: unknown }) => unknown }
+        if (typeof mod.createUserMessage !== 'function') throw new Error('dsh-llm has no createUserMessage')
+        message = mod.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+      } catch (error) {
+        console.error(`[tool-acquisition] cannot wake session ${sessionId} (no llm seam): ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+    }
+    await agent.followup(message)
+  }
+  // Import the watcher lazily so test mounts without agents never pay for it.
+  void import('./watcher.ts').then(({ PendingWatcher }) => {
+    const watcher = new PendingWatcher(service, wake, { pollMs: resolved.watcherPollMs })
+    watcher.start()
+    // Resume recovery: a (re)created session gets its downloads that
+    // completed while it was away — injected by the host, not polled.
+    try {
+      const on = (ctx as unknown as { on?: (name: string, fn: (...args: never[]) => unknown) => void }).on?.bind(ctx)
+      if (typeof on === 'function') {
+        on('agent/created', (payload: unknown) => {
+          const id = (payload as { agent?: { id?: unknown } } | undefined)?.agent?.id
+          if (id === undefined || id === null) return undefined
+          return watcher.wakeRecentTerminals(String(id))
+        })
+      }
+    } catch (error) {
+      console.warn(`[tool-acquisition] no agent/created seam; resume re-injection off: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }).catch((error: unknown) => {
+    console.error(`[tool-acquisition] completion watcher failed to start: ${error instanceof Error ? error.message : String(error)}`)
+  })
+  return undefined
 }
 
 /**
@@ -548,4 +727,7 @@ export function apply(ctx: Context, config: Config): void {
     submitHooked = true
   }
   for (const tool of createTools(service, resolved, { ensureSubmitHook })) ctx.tools.register(tool)
+  // Host-driven completion (push): active with the agents seam; without
+  // it pull (status/pending) carries all work (see startWatcher).
+  void startWatcher(ctx, service, resolved)
 }

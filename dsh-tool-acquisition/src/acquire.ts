@@ -37,7 +37,8 @@ import type { SelectionOptions } from './selection.ts'
 import { HandleStore } from './store.ts'
 import { TransmissionClient } from './transmission.ts'
 import type { TransmissionOptions } from './transmission.ts'
-import type { AcquiredFile, AcquireResult, AcquireState, BackendStatus, ImportMode, StoredAcquisition, TorrentClientName, TorrentPayload } from './types.ts'
+import { isTerminalState } from './types.ts'
+import type { AcquiredFile, AcquireResult, AcquireState, BackendStatus, ImportMode, PendingAcquisition, PendingList, StoredAcquisition, TorrentClientName, TorrentPayload } from './types.ts'
 
 /** One submit call (flat: mirrors the tool parameters). */
 export interface AcquireSubmitInput {
@@ -89,7 +90,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function terminal(state: AcquireState): boolean {
-  return state === 'completed' || state === 'failed' || state === 'missing'
+  return isTerminalState(state)
 }
 
 /**
@@ -141,6 +142,23 @@ export function isDefinitePreQueue(error: AcquisitionError): boolean {
     current = (current as { cause?: unknown }).cause
   }
   return false
+}
+
+/**
+ * Mint a short, transcription-safe handle id (`acq_` + 12 hex chars).
+ * Short enough to copy exactly (the `pl_` ref length class); the
+ * host-side store remains the source of truth, so a lost handle is
+ * recovered via `_pending`, never by spelling.
+ */
+export function mintHandleId(): string {
+  return `acq_${randomBytes(6).toString('hex')}`
+}
+
+/** Whether the caller session may see a record (legacy records: open). */
+export function ownerPermits(record: StoredAcquisition, sessionId?: string): boolean {
+  if (sessionId === undefined) return true
+  if (record.ownerSessionId === undefined) return true
+  return record.ownerSessionId === sessionId
 }
 
 /**
@@ -202,12 +220,24 @@ export class AcquireService {
     })
   }
 
+  /** Mint a fresh handle id, skipping ids already in the store. */
+  private async mintHandle(): Promise<string> {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const id = mintHandleId()
+      if ((await this.store.get(id)) === undefined) return id
+    }
+    throw new AcquisitionError('could not mint a unique handle id', 'ACQUIRE_BACKEND_ERROR')
+  }
+
   /**
    * Submit one source for download.
    * @param input - exactly one of `magnet`, `url`, or (`downloadUrl`/`magnetUrl`).
    * @param signal - caller cancellation.
+   * @param ownerSessionId - owning session (`String(agent.id)`); stamped on the
+   * record so only that session may later list or poll it. Omitted for
+   * agentless service calls (tests, host-side), which see all records.
    */
-  async submit(input: AcquireSubmitInput, signal?: AbortSignal): Promise<AcquireResult> {
+  async submit(input: AcquireSubmitInput, signal?: AbortSignal, ownerSessionId?: string): Promise<AcquireResult> {
     const sources = [
       input.magnet !== undefined && input.magnet !== '' ? 'magnet' : undefined,
       input.url !== undefined && input.url !== '' ? 'url' : undefined,
@@ -221,18 +251,19 @@ export class AcquireService {
       throw new AcquisitionError(`only one source per call; got ${sources.join(' + ')}`, 'ACQUIRE_INVALID_REQUEST', { permanent: true })
     }
     const waitMs = Math.min(Math.max(0, input.waitMs ?? this.options.defaultWaitMs), this.options.maxWaitMs)
-    const id = `acq_${randomBytes(8).toString('hex')}`
+    const id = await this.mintHandle()
     const workDir = join(this.options.downloadDir, 'files', id)
 
     const title = AcquireService.displayTitle(input, id)
     if (input.magnet !== undefined && input.magnet !== '') {
-      return await this.submitTorrent(id, { magnet: input.magnet }, title, waitMs, signal)
+      return await this.submitTorrent(id, { magnet: input.magnet }, title, waitMs, signal, undefined, ownerSessionId)
     }
     if (input.url !== undefined && input.url !== '') {
       // Resubmit by content identity: the same URL resolves to its record
-      // without re-fetching.
+      // without re-fetching. A match owned by another session is not
+      // visible — it starts fresh instead of leaking the handle.
       const key = urlKeyFor(input.url)
-      const existing = await this.resolveExisting(await this.store.findByContentKey(key), signal)
+      const existing = await this.resolveExistingScoped(await this.store.findByContentKey(key), signal, ownerSessionId)
       if (existing !== undefined) return existing
       const outcome = await fetchDirect(input.url, workDir, { ...this.options.fetchPolicy }, {
         filenameHint: safeFilename(title),
@@ -240,9 +271,9 @@ export class AcquireService {
         ...(signal !== undefined ? { signal } : {}),
       })
       if (outcome.kind === 'magnet') {
-        return await this.submitTorrent(id, { magnet: outcome.magnet }, title, waitMs, signal, key)
+        return await this.submitTorrent(id, { magnet: outcome.magnet }, title, waitMs, signal, key, ownerSessionId)
       }
-      return await this.branchFetchedFile(id, outcome.file, title, waitMs, signal, key)
+      return await this.branchFetchedFile(id, outcome.file, title, waitMs, signal, key, ownerSessionId)
     }
     // Prowlarr release reference. Either field may hold the proxy link
     // (indexers disagree) or a real magnet; resolve() sorts out all three.
@@ -269,11 +300,11 @@ export class AcquireService {
       throw new AcquisitionError('prowlarr reference needs ref, downloadUrl, or magnetUrl', 'ACQUIRE_INVALID_REQUEST', { permanent: true })
     }
     const refKey = refKeyFor(link)
-    const existing = await this.resolveExisting(await this.store.findByContentKey(refKey), signal)
+    const existing = await this.resolveExistingScoped(await this.store.findByContentKey(refKey), signal, ownerSessionId)
     if (existing !== undefined) return existing
     const resolved = await this.prowlarr().resolve(link, workDir, safeFilename(title), signal)
     if (resolved.kind === 'magnet') {
-      return await this.submitTorrent(id, { magnet: resolved.magnet }, title, waitMs, signal, refKey)
+      return await this.submitTorrent(id, { magnet: resolved.magnet }, title, waitMs, signal, refKey, ownerSessionId)
     }
     if (resolved.kind === 'redirect') {
       const outcome = await fetchDirect(resolved.target, workDir, { ...this.options.fetchPolicy }, {
@@ -282,13 +313,13 @@ export class AcquireService {
         ...(signal !== undefined ? { signal } : {}),
       })
       if (outcome.kind === 'magnet') {
-        return await this.submitTorrent(id, { magnet: outcome.magnet }, title, waitMs, signal, refKey)
+        return await this.submitTorrent(id, { magnet: outcome.magnet }, title, waitMs, signal, refKey, ownerSessionId)
       }
       rejectInfoPage(outcome.file, link)
-      return await this.branchFetchedFile(id, outcome.file, title, waitMs, signal, refKey)
+      return await this.branchFetchedFile(id, outcome.file, title, waitMs, signal, refKey, ownerSessionId)
     }
     rejectInfoPage(resolved.file, link)
-    return await this.branchFetchedFile(id, resolved.file, title, waitMs, signal, refKey)
+    return await this.branchFetchedFile(id, resolved.file, title, waitMs, signal, refKey, ownerSessionId)
   }
 
   /**
@@ -319,6 +350,11 @@ export class AcquireService {
     for (const key of keys) {
       const record = await this.store.findByContentKey(key).catch(() => undefined)
       if (record === undefined) continue
+      // The read-back hook carries no caller session, so it must not
+      // replay a session-scoped record (that would leak the handle to
+      // whichever session retries). Scoped dedup happens in the submit
+      // body via `resolveExistingScoped`; unknown here lets it dispatch.
+      if (record.ownerSessionId !== undefined) continue
       try {
         const resolved = await this.resolveExisting(record, undefined)
         if (resolved !== undefined) return { kind: 'replay', value: resolved }
@@ -343,10 +379,35 @@ export class AcquireService {
     return refreshed
   }
 
-  /** Current state of a handle; finalizes (select+import) on completion. */
-  async status(handleId: string, signal?: AbortSignal): Promise<AcquireResult> {
+  /**
+   * Session-scoped variant of {@link resolveExisting}: a match owned by a
+   * different session is treated as absent (no handle leak), so the
+   * caller starts fresh with its own record.
+   */
+  private async resolveExistingScoped(
+    record: StoredAcquisition | undefined,
+    signal: AbortSignal | undefined,
+    ownerSessionId?: string,
+  ): Promise<AcquireResult | undefined> {
+    if (record === undefined) return undefined
+    if (!ownerPermits(record, ownerSessionId)) return undefined
+    if (record.state === 'completed') return this.render(record)
+    const refreshed = await this.status(record.id, signal, ownerSessionId)
+    if (refreshed.state === 'missing') return undefined
+    return refreshed
+  }
+
+  /**
+   * Current state of a handle; finalizes (select+import) on completion.
+   * @param handleId - handle id from a prior submit.
+   * @param signal - caller cancellation.
+   * @param ownerSessionId - caller session. A handle owned by another
+   * session reports `ACQUIRE_NOT_FOUND` (existence is not leaked). Omit
+   * for agentless host-side calls (tests, watcher), which see all.
+   */
+  async status(handleId: string, signal?: AbortSignal, ownerSessionId?: string): Promise<AcquireResult> {
     const record = await this.store.get(handleId)
-    if (record === undefined) {
+    if (record === undefined || !ownerPermits(record, ownerSessionId)) {
       throw new AcquisitionError(`unknown handle '${handleId}'`, 'ACQUIRE_NOT_FOUND', { permanent: true })
     }
     if (terminal(record.state)) return this.render(record)
@@ -398,6 +459,74 @@ export class AcquireService {
     }
   }
 
+  /** One pending record refreshed from its backend (finalizes when completed). */
+  private async refreshPending(record: StoredAcquisition, signal?: AbortSignal): Promise<StoredAcquisition> {
+    if (isTerminalState(record.state)) return record
+    const refreshed = await this.status(record.id, signal)
+    const stored = (await this.store.get(record.id)) ?? record
+    void refreshed
+    return stored
+  }
+
+  /**
+   * Rediscover this session's pending acquisitions without the exact
+   * handle (the telephone-recovery path). Each pending record is
+   * refreshed from its backend, so progress is live and a record that
+   * completed since the handle was forgotten finalizes here — but only
+   * still-pending records are returned, never terminal ones, so stale
+   * completed/failed handles are not resurfaced forever. When several
+   * items are pending all are returned (newest first) and the caller
+   * chooses by title; no candidate is ever guessed.
+   * @param ownerSessionId - caller session (agentless callers see all).
+   * @param now - clock (tests pin this; production uses `Date.now`).
+   */
+  async pending(ownerSessionId?: string, now: number = Date.now(), signal?: AbortSignal): Promise<PendingList> {
+    const records = await this.store.pending(ownerSessionId)
+    const list: PendingAcquisition[] = []
+    for (const record of records) {
+      let current = record
+      try {
+        current = await this.refreshPending(record, signal)
+      } catch {
+        current = record
+      }
+      if (isTerminalState(current.state)) continue
+      const created = Date.parse(current.createdAt)
+      list.push({
+        handle: current.id,
+        title: current.title,
+        state: current.state as 'queued' | 'downloading',
+        progress: current.progress,
+        ...(current.backend !== 'direct' ? { backend: current.backend } : {}),
+        createdAt: current.createdAt,
+        updatedAt: current.updatedAt,
+        ageMs: Number.isFinite(created) ? Math.max(0, now - created) : 0,
+        ...(current.error !== undefined ? { error: current.error } : {}),
+      })
+    }
+    return { pending: list }
+  }
+
+  /**
+   * Every pending record across sessions (host-side only, for the
+   * completion watcher — never exposed to the model).
+   */
+  async listAllPending(): Promise<StoredAcquisition[]> {
+    return this.store.pending(undefined)
+  }
+
+  /**
+   * Recently-terminal records for one session (host-side resume:
+   * the session was away while its downloads completed). Newest
+   * first; bounded by `windowMs` so stale work is never resurfaced.
+   * @param sessionId - owning session.
+   * @param windowMs - how far back `updatedAt` still counts.
+   * @param now - clock (tests pin this).
+   */
+  async recentTerminalForSession(sessionId: string, windowMs: number, now: number = Date.now()): Promise<StoredAcquisition[]> {
+    return this.store.recentTerminal(sessionId, windowMs, now)
+  }
+
   /** Route one fetched file: torrent pointer → client, NZB → refused, content → select+import. */
   private async branchFetchedFile(
     id: string,
@@ -406,10 +535,11 @@ export class AcquireService {
     waitMs: number,
     signal: AbortSignal | undefined,
     contentKey?: string,
+    ownerSessionId?: string,
   ): Promise<AcquireResult> {
     const kind = mediaKind(file.mime)
     if (kind === 'torrent') {
-      return await this.submitTorrentBytes(id, await fs.readFile(file.path), file.path, title, waitMs, signal)
+      return await this.submitTorrentBytes(id, await fs.readFile(file.path), file.path, title, waitMs, signal, ownerSessionId)
     }
     if (kind === 'nzb') {
       await fs.unlink(file.path).catch(() => undefined)
@@ -421,7 +551,7 @@ export class AcquireService {
     }
     if (file.mime === 'application/octet-stream') {
       const data = await fs.readFile(file.path)
-      if (isTorrent(data)) return await this.submitTorrentBytes(id, data, file.path, title, waitMs, signal)
+      if (isTorrent(data)) return await this.submitTorrentBytes(id, data, file.path, title, waitMs, signal, ownerSessionId)
     }
     // Content file: type check only (no name-based exclusions for a single download).
     const single = new SelectionPolicy({
@@ -455,6 +585,7 @@ export class AcquireService {
       state: 'completed',
       progress: 1,
       files: [{ path: first, size: file.size, mime: file.mime }],
+      ...(ownerSessionId !== undefined ? { ownerSessionId } : {}),
       ...(contentKey !== undefined ? { contentKey } : {}),
     }
     await this.store.put(record)
@@ -469,15 +600,17 @@ export class AcquireService {
     waitMs: number,
     signal: AbortSignal | undefined,
     aliasKey?: string,
+    ownerSessionId?: string,
   ): Promise<AcquireResult> {
     if (this.options.torrentClients.length === 0) {
       throw new AcquisitionError('release is a torrent but no torrent client is configured', 'ACQUIRE_NO_BACKEND', { permanent: true })
     }
     // Resubmit by content identity: the same torrent resolves to its
     // record (refreshed from the backend) instead of queueing twice.
+    // A match owned by another session starts fresh (no handle leak).
     const contentKey = torrentKeyFor(payload)
     if (contentKey !== undefined) {
-      const existing = await this.resolveExisting(await this.store.findByContentKey(contentKey), signal)
+      const existing = await this.resolveExistingScoped(await this.store.findByContentKey(contentKey), signal, ownerSessionId)
       if (existing !== undefined) return existing
     }
     const label = `acquire-${id}`
@@ -531,6 +664,7 @@ export class AcquireService {
           id, backend: name, handle: { info_hash: payload.infoHash ?? magnetInfoHash(payload.magnet ?? '') ?? '', tag: label },
           title, createdAt: now, updatedAt: now, state: 'queued', progress: 0, files: [],
           error: `submit to ${name} was interrupted after the request was sent; the torrent may be queued — poll status (handle "${id}") instead of resubmitting elsewhere`,
+          ...(ownerSessionId !== undefined ? { ownerSessionId } : {}),
           ...(contentKey !== undefined ? { contentKey } : {}),
           ...(aliasKey !== undefined && aliasKey !== contentKey ? { aliases: [aliasKey] } : {}),
         }
@@ -550,6 +684,7 @@ export class AcquireService {
     let record: StoredAcquisition = {
       id, backend: backendName, handle, title,
       createdAt: now, updatedAt: now, state: 'queued', progress: 0, files: [],
+      ...(ownerSessionId !== undefined ? { ownerSessionId } : {}),
       ...(contentKey !== undefined ? { contentKey } : {}),
       ...(aliasKey !== undefined && aliasKey !== contentKey ? { aliases: [aliasKey] } : {}),
     }
@@ -651,6 +786,7 @@ export class AcquireService {
     title: string,
     waitMs: number,
     signal: AbortSignal | undefined,
+    ownerSessionId?: string,
   ): Promise<AcquireResult> {
     const meta = parseTorrent(data)
     await fs.unlink(spoolPath).catch(() => undefined)
@@ -658,7 +794,7 @@ export class AcquireService {
       torrent: data,
       ...(meta.infoHash !== '' ? { infoHash: meta.infoHash } : {}),
     }
-    return await this.submitTorrent(id, payload, title, waitMs, signal)
+    return await this.submitTorrent(id, payload, title, waitMs, signal, undefined, ownerSessionId)
   }
 
   /** Display title for a source (exported for tests). */

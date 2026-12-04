@@ -10,6 +10,7 @@
 import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { AcquisitionError } from './errors.ts'
+import { isTerminalState } from './types.ts'
 import type { StoredAcquisition } from './types.ts'
 
 const STORE_VERSION = 1
@@ -98,5 +99,69 @@ export class HandleStore {
   /** Every record (diagnostics). */
   async all(): Promise<StoredAcquisition[]> {
     return Object.values((await this.load()).records)
+  }
+
+  /**
+   * Pending (non-terminal) records, newest-first by `createdAt`.
+   * Session-scoped: a defined session sees only its own records plus
+   * legacy records without an owner (pre-session records, already
+   * globally visible — included so a store written before scoping
+   * still recovers); `undefined` (host-side caller, e.g. the watcher)
+   * sees all. New records are always scoped.
+   */
+  async pending(sessionId?: string): Promise<StoredAcquisition[]> {
+    const all = Object.values((await this.load()).records)
+    const pending = all.filter(record => {
+      if (isTerminalState(record.state)) return false
+      if (sessionId === undefined) return true
+      if (record.ownerSessionId === undefined) return true
+      return record.ownerSessionId === sessionId
+    })
+    pending.sort((a, b) => {
+      const at = Date.parse(a.createdAt)
+      const bt = Date.parse(b.createdAt)
+      const ad = Number.isNaN(at) ? 0 : at
+      const bd = Number.isNaN(bt) ? 0 : bt
+      if (bd !== ad) return bd - ad
+      return b.id.localeCompare(a.id)
+    })
+    return pending
+  }
+
+  /**
+   * Terminal records for one session with `updatedAt` inside the window
+   * (host-side resume recovery: a session that was away while its
+   * downloads completed re-discovers them without the handle). Newest
+   * first. Legacy records without an owner are included, same as
+   * {@link pending}. `sessionId === undefined` lists all sessions.
+   */
+  async recentTerminal(sessionId: string | undefined, windowMs: number, now: number = Date.now()): Promise<StoredAcquisition[]> {
+    const cutoff = now - Math.max(0, windowMs)
+    const all = Object.values((await this.load()).records)
+    const terminal = all.filter(record => {
+      if (!isTerminalState(record.state)) return false
+      if (sessionId !== undefined) {
+        if (record.ownerSessionId !== undefined && record.ownerSessionId !== sessionId) return false
+      }
+      const updated = Date.parse(record.updatedAt)
+      if (!Number.isFinite(updated) || updated < cutoff) return false
+      return true
+    })
+    terminal.sort((a, b) => {
+      const at = Date.parse(a.updatedAt)
+      const bt = Date.parse(b.updatedAt)
+      const ad = Number.isNaN(at) ? 0 : at
+      const bd = Number.isNaN(bt) ? 0 : bt
+      if (bd !== ad) return bd - ad
+      return b.id.localeCompare(a.id)
+    })
+    return terminal
+  }
+
+  /** Whether a record's owner permits the caller session (legacy records: open). */
+  static ownerPermits(record: StoredAcquisition, sessionId?: string): boolean {
+    if (sessionId === undefined) return true
+    if (record.ownerSessionId === undefined) return true
+    return record.ownerSessionId === sessionId
   }
 }

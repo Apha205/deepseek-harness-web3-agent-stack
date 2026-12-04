@@ -98,6 +98,13 @@ export interface StoredAcquisition {
   files: AcquiredFile[]
   error?: string
   /**
+   * Owning session id (`String(agent.id)` of the submitting agent).
+   * Recovery is session-scoped: only this session may list or poll the
+   * handle. Absent on pre-session records (treated as globally visible
+   * for migration; new submits always stamp it).
+   */
+  ownerSessionId?: string
+  /**
    * Content identity for exactly-once resubmits (`torrent:<infohash>`,
    * `url-sha:<hex>`, `ref-sha:<hex>`). Absent on pre-exactly-once records
    * and unparseable magnets, which never dedup.
@@ -105,4 +112,27 @@ export interface StoredAcquisition {
   contentKey?: string
   /** Alias keys resolving to the same record (e.g. the URL that discovered the torrent). */
   aliases?: string[]
+}
+
+/** One pending acquisition as returned to the model by `_pending`. */
+export interface PendingAcquisition {
+  handle: string
+  title: string
+  state: 'queued' | 'downloading'
+  progress: number
+  backend?: string
+  createdAt: string
+  updatedAt: string
+  ageMs: number
+  error?: string
+}
+
+/** Rediscovery result: every pending acquisition owned by the caller session. */
+export interface PendingList {
+  pending: PendingAcquisition[]
+}
+
+/** Whether a state is terminal (`completed`/`failed`/`missing`). */
+export function isTerminalState(state: AcquireState): boolean {
+  return state === 'completed' || state === 'failed' || state === 'missing'
 }
