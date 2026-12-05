@@ -18,6 +18,7 @@ import LlmRuntime, { ToolCallId, createUserMessage, LlmAdapter } from '@deepseek
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionDataService } from '@deepseek-ai/dsh-session-data'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -249,6 +250,7 @@ describe('agent/request gate (through the agent loop)', () => {
     const adapter = new MockAdapter([textResponse('ok'), textResponse('ok')])
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionDataService)
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
