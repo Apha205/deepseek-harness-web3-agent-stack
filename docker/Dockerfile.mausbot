@@ -219,13 +219,17 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
     && runuser -u maus -- env "PATH=$PATH" node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-acquisition/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('maus non-root import gate: OK')" \
     && rm -rf /tmp/maus-skel-test
 
+# Keep ACP/dsh sessions resident so tool-driven background work (e.g. a
+# torrent download finished by dsh-tool-acquisition) can wake the idle agent.
+# See https://github.com/milind-soni/OpenMausBot/issues/8798
 ENV HOME=/data/openmausbot-home \
     NODE_ENV=production \
     OMB_DATA_DIR=/data/openmausbot \
     OMB_PORT=8799 \
     OMB_WEBHOOK_PORT=8800 \
     OMB_CLI_PREFIX="openmausbot" \
-    DSH_HOME=/data/dsh
+    DSH_HOME=/data/dsh \
+    OMB_ACP_SESSION_IDLE_MS=604800000
 
 EXPOSE 8799 8787
 VOLUME /data
