@@ -10,8 +10,8 @@
 # All state lives in /data. See docker/README.md for run instructions.
 # Pin the base by digest so an upstream `:latest` move cannot silently change
 # MausBot beneath a released image. Override with --build-arg OMB_IMAGE=... to
-# move to a newer verified MausBot (this digest is v0.1.190, verified 2026-12-01).
-ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:8ba5f4e3c537486c59b50723dcdbac201d01c9fa69e7c969fb32720c57111b85
+# move to a newer verified MausBot (this digest is v0.1.196, verified 2026-12-05).
+ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:d4b13eccce7c7c15e3bac64877b5804a80b541de9fda1160342d928ebafddec4
 FROM ${OMB_IMAGE}
 
 USER root
