@@ -303,7 +303,7 @@ describe('exactly-once: content ledger + pin read-back (real runtime path)', () 
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
-    const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
+    const { default: SessionStore } = await import('@deepseek-ai/dsh-session-store')
     await ctx.plugin(SessionStore)
     await ctx.plugin(storageSynapse, {
       wallet: 'agent',

@@ -258,7 +258,7 @@ describe('exactly-once: timeout-after-broadcast + read-back (real register path)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
-    const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
+    const { default: SessionStore } = await import('@deepseek-ai/dsh-session-store')
     await ctx.plugin(SessionStore)
     const mockSynapse: any = {
       store: vi.fn(async (data: Uint8Array) => ({ cid: CID, pieceCid: 'bafkpiece123' })),

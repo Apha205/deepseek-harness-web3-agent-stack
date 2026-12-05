@@ -4,9 +4,10 @@
 
 - chore(deps): upgrade harness train to dsh 0.2.3-alpha.4 (schemastery
   3.20.0-alpha.3)
-  - `dsh-session` split into `SessionStore` / `SessionData`; no stack source
-    touches the deprecated `Session.create` surface, so no source changes
-    were required beyond pins.
+  - `dsh-session` split into `SessionStore` / `SessionData`; the default
+    `SessionStore` plugin now lives in `@deepseek-ai/dsh-session-store`, so
+    the five spec harnesses that mount it import from the new package (no
+    runtime source touches the deprecated `Session.create` surface).
   - `dsh-agent-herald` `Config` gets an explicit `z<Config>` annotation
     (schemastery 3.20.0-alpha.3 strictness).
   - `ctx.emit()` now runs all listeners and aggregates sync errors as
