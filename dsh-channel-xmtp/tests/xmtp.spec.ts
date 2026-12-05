@@ -28,9 +28,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq, checkSessionLog } from '@deepseek-ai/dsh-session'
+import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
-import { SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import type { SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions } from '@deepseek-ai/dsh-session-data'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
@@ -270,6 +272,16 @@ const settle = (ms = 100) => new Promise(done => setTimeout(done, ms))
 
 // ── Harness ───────────────────────────────────────────────────────────────────
 
+/** In-memory session-data provider: alpha.4 SessionDataService is abstract. */
+class MemorySessionData extends SessionDataService {
+  protected async createData(header: SessionHeader, options: SessionDataCreateOptions): Promise<SessionData> {
+    return new ArraySessionData(checkSessionLog(header.id, header, options.seed, options.inheritedEventCount, 'snapshot'))
+  }
+  async open(_id: SessionId, _options: SessionDataWriteOptions | SessionDataReadOptions): Promise<never> {
+    throw new Error('memory session data: open unsupported')
+  }
+}
+
 async function harness(config: Partial<channelXmtp.Config> = {}, options: { sessionQuery?: boolean; commands?: unknown } = {}) {
   const world = fakeSdk()
   const wallet = new FakeWalletAdapter()
@@ -281,7 +293,7 @@ async function harness(config: Partial<channelXmtp.Config> = {}, options: { sess
   })
   ctx.wallet.register('evm', wallet)
   await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionDataService)
+  await ctx.plugin(MemorySessionData)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)

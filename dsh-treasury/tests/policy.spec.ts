@@ -16,10 +16,11 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { ToolCallId, createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, checkSessionLog } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
-import { SessionDataService } from '@deepseek-ai/dsh-session-data'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import type { SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions } from '@deepseek-ai/dsh-session-data'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
@@ -242,6 +243,16 @@ function textResponse(text: string): StreamChunk[] {
   ]
 }
 
+/** In-memory session-data provider: alpha.4 SessionDataService is abstract. */
+class MemorySessionData extends SessionDataService {
+  protected async createData(header: SessionHeader, options: SessionDataCreateOptions): Promise<SessionData> {
+    return new ArraySessionData(checkSessionLog(header.id, header, options.seed, options.inheritedEventCount, 'snapshot'))
+  }
+  async open(_id: SessionId, _options: SessionDataWriteOptions | SessionDataReadOptions): Promise<never> {
+    throw new Error('memory session data: open unsupported')
+  }
+}
+
 describe('agent/request gate (through the agent loop)', () => {
   async function loopHarness(options: {
     treasury?: treasury.Config
@@ -250,7 +261,7 @@ describe('agent/request gate (through the agent loop)', () => {
     const adapter = new MockAdapter([textResponse('ok'), textResponse('ok')])
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
-    await ctx.plugin(SessionDataService)
+    await ctx.plugin(MemorySessionData)
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)

@@ -9,9 +9,12 @@
     the five spec harnesses that mount it import from the new package.
     `ctx.sessions.create()` is gone — cold sessions are built with
     `Session.fromData(ctx.sessionData.create(id), { mode: 'create' })` —
-    and `dsh-agent-loop` now injects `sessionData`, so the spec harnesses
-    mount `SessionDataService` too (no runtime source touches the
-    deprecated `Session.create` surface).
+    and `dsh-agent-loop` now injects `sessionData`. The service is abstract
+    (the persisted provider needs a storage backend), so the three
+    agent-loop/cold-session spec harnesses mount an in-memory
+    `MemorySessionData` provider (array data + log validation; `open`
+    unsupported — no spec remounts a stored session). No runtime source
+    touches the deprecated `Session.create` surface.
   - `dsh-agent-herald` `Config` gets an explicit `z<Config>` annotation
     (schemastery 3.20.0-alpha.3 strictness).
   - `ctx.emit()` now runs all listeners and aggregates sync errors as

@@ -12,7 +12,10 @@ import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionStore, { Session as SessionImpl } from '@deepseek-ai/dsh-session-store'
-import { SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import type { SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions } from '@deepseek-ai/dsh-session-data'
+import { checkSessionLog } from '@deepseek-ai/dsh-session'
+import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { ToolDispatchExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -64,7 +67,7 @@ async function mount(options: {
   call: (name: string, args: unknown, callId?: string) => Promise<ToolExecutionResult>
 }> {
   const ctx = new Context()
-  await ctx.plugin(SessionDataService)
+  await ctx.plugin(MemorySessionData)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
@@ -248,6 +251,16 @@ function fakeExec(over: {
     signal: new AbortController().signal,
     ...(over.agent !== undefined ? { agent: over.agent } : {}),
   } as unknown as ToolDispatchExecution
+}
+
+/** In-memory session-data provider: alpha.4 SessionDataService is abstract. */
+class MemorySessionData extends SessionDataService {
+  protected async createData(header: SessionHeader, options: SessionDataCreateOptions): Promise<SessionData> {
+    return new ArraySessionData(checkSessionLog(header.id, header, options.seed, options.inheritedEventCount, 'snapshot'))
+  }
+  async open(_id: SessionId, _options: SessionDataWriteOptions | SessionDataReadOptions): Promise<never> {
+    throw new Error('memory session data: open unsupported')
+  }
 }
 
 /** A fresh detached session over new data (alpha.4: ctx.sessions.create is gone). */
