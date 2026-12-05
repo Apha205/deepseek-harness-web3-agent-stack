@@ -33,7 +33,9 @@ export const name = 'agent-herald'
 export const inject = ['systemPrompt'] as const
 
 /** No configuration: the docs are the config. */
-export const Config = z.object({})
+export interface Config {}
+
+export const Config: z<Config> = z.object({})
 
 /** Prompt sections this plugin owns, in render order. */
 export const SECTIONS = [

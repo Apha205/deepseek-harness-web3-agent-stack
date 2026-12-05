@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — 2026-12-05
+
+- chore(deps): upgrade harness train to dsh 0.2.3-alpha.4 (schemastery
+  3.20.0-alpha.3)
+  - `dsh-session` split into `SessionStore` / `SessionData`; no stack source
+    touches the deprecated `Session.create` surface, so no source changes
+    were required beyond pins.
+  - `dsh-agent-herald` `Config` gets an explicit `z<Config>` annotation
+    (schemastery 3.20.0-alpha.3 strictness).
+  - `ctx.emit()` now runs all listeners and aggregates sync errors as
+    `AggregateError`; plugins should audit error handling per the upgrade
+    guide.
+- chore(deps): bump OpenMausBot base to v0.1.196
+  (`ghcr.io/milind-soni/openmausbot@sha256:d4b13ecc…`).
+
 ## Unreleased — 2026-11-29
 
 - chore(deps): upgrade harness train to dsh 0.2.3-alpha.3 (cordis

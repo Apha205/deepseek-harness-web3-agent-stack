@@ -36,11 +36,11 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0-alpha.2",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3"
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.0-alpha.2",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
     "dsh-exactly-once": "workspace:=0.1.0",
     "tsdown": "0.23.7",
     "typescript": "7.0.2",
