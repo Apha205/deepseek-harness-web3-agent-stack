@@ -20,11 +20,11 @@
  * - Seal-side (encrypt) primitives live in `./seal.ts`: the v1 metadata
  *   builder is ported from Python `core.py` (the TS SDK never grew one);
  *   v3/v4 builders, derivation inputs, and IBE wire formats stay
- *   SDK-verbatim. File payloads ship in haven-cli's framed chunk layout
- *   (`[12-byte base IV][u32LE index][u32LE length][ciphertext+tag]*`,
- *   1 MiB chunks) — the SDK's `decryptFile` only opens legacy
- *   single-shot payloads, so decrypt dispatches on framing instead of
- *   calling it. The IBE wrap always uses the canister-fetched
+ *   SDK-verbatim. File payloads ship exclusively in Filecoin Encryption
+ *   Envelope (FEE, FRC-0120) scheme 2 via `filecoin-encryption-envelope`
+ *   (COSE_Encrypt Tag 96 + chunked AES-256-GCM STREAM, alg -65793, A256KW
+ *   recipient wrapping a fresh per-file CEK under the VetKD KEK), matching
+ *   `haven-cli`. The IBE wrap always uses the canister-fetched
  *   verification key, never a locally derived guess.
  * - The single signature in every flow (EIP-712 gate request) goes through
  *   the signGate seam. Default is fail-loud (AolSigningError): ctx.wallet
@@ -96,8 +96,9 @@ import { loadKeyStore, saveKeyStore } from './keyStore.ts'
 import {
   buildGateMetadataV1,
   gateMetadataV1ToJson,
-  decryptFileAny,
-  encryptFileChunkedAesGcm,
+  decryptFileFee,
+  deriveFeeKid,
+  encryptFileFee,
   freshAesKey,
   ibeEncryptAesKey,
 } from './seal.ts'
@@ -801,7 +802,8 @@ export class AolRuntime {
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
     const aesKey = unwrapStage('v1 epoch-key IBE unwrap', () => ibeDecryptAesKey(metadata.encryptedAesKey, vetKey))
-    return unwrapStageAsync('v1 file AES-GCM open', () => decryptFileAny(params.encryptedFileBytes, aesKey))
+    return unwrapStageAsync('v1 file FEE open', () =>
+      decryptFileFee(params.encryptedFileBytes, aesKey, { kid: deriveFeeKid(derivationInput) }))
   }
 
   /**
@@ -837,7 +839,8 @@ export class AolRuntime {
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
     const aesKey = unwrapStage('v3 epoch-key IBE unwrap', () => ibeDecryptAesKey(metadata.encryptedAesKey, vetKey))
-    return unwrapStageAsync('v3 file AES-GCM open', () => decryptFileAny(params.encryptedFileBytes, aesKey))
+    return unwrapStageAsync('v3 file FEE open', () =>
+      decryptFileFee(params.encryptedFileBytes, aesKey, { kid: deriveFeeKid(derivationInput) }))
   }
 
   /** v4 end-to-end decrypt (market-cap drip). Fails closed client-side on non-Bond oracles; same vetKey caching as v3 (per rung). */
@@ -876,7 +879,8 @@ export class AolRuntime {
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
     const aesKey = unwrapStage('v4 epoch-key IBE unwrap', () => ibeDecryptAesKey(metadata.encryptedAesKey, vetKey))
-    return unwrapStageAsync('v4 file AES-GCM open', () => decryptFileAny(params.encryptedFileBytes, aesKey))
+    return unwrapStageAsync('v4 file FEE open', () =>
+      decryptFileFee(params.encryptedFileBytes, aesKey, { kid: deriveFeeKid(derivationInput) }))
   }
 
   /**
@@ -947,9 +951,9 @@ export class AolRuntime {
       aesKey = freshAesKey()
       wrapped = this.wrapOrThrow(params.version, dpk, derivationInput, aesKey)
     }
-    // Framed, like haven-cli's streaming encryptor: mobile streams
-    // chunked payloads and refuses unframed bodies over 32 MiB.
-    const { sealed: sealedBytes } = await encryptFileChunkedAesGcm(params.plaintext, aesKey)
+    // FEE (FRC-0120) scheme 2 envelope: fresh per-file CEK wrapped with
+    // A256KW under the VetKD KEK, matching haven-cli's FEE format.
+    const sealedBytes = await encryptFileFee(params.plaintext, aesKey, { kid: deriveFeeKid(derivationInput) })
     const gateMetadataJson = params.version === 1
       ? gateMetadataV1ToJson(buildGateMetadataV1({
         cid: params.cid, chain: params.chain, tokenAddress,

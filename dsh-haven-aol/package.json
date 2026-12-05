@@ -42,7 +42,8 @@
     "haven-aol": "file:../../haven-aol/packages/typescript",
     "@icp-sdk/core": "6.1.2",
     "@icp-sdk/vetkeys": "0.7.0",
-    "ethers": "6.17.0"
+    "ethers": "6.17.0",
+    "filecoin-encryption-envelope": "^0.1.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0-alpha.2",
