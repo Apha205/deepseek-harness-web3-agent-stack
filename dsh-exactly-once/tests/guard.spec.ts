@@ -265,8 +265,8 @@ class MemorySessionData extends SessionDataService {
 
 /** A fresh detached session over new data (alpha.4: ctx.sessions.create is gone). */
 let coldSeq = 0
-function coldSession(ctx: Context): Session {
-  return SessionImpl.fromData(ctx.sessionData.create(`guard-cold-${String(++coldSeq)}`), { mode: 'create' })
+async function coldSession(ctx: Context): Promise<Session> {
+  return SessionImpl.fromData(await ctx.sessionData.create(`guard-cold-${String(++coldSeq)}`), { mode: 'create' })
 }
 
 /** Append one settled write call exactly as the tool batch logs it. */
@@ -317,7 +317,7 @@ describe('cold session replay', () => {
     // (repair closes dangling calls with synthetic errors instead), so a
     // cold success is evidence, not a replay — the call dispatches.
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'X', { text: 'recorded', isError: false })
     const next = vi.fn(freshResult)
     const result = await ctx.exactlyOnce.wrap(fakeExec({ callId: 'X', agent: { session } }), next)
@@ -327,7 +327,7 @@ describe('cold session replay', () => {
 
   it('replays cold hook values without dispatching', async () => {
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'old', { text: 'Error: boom', isError: true })
     ctx.exactlyOnce.registerCheck('w_write', () => ({ kind: 'replay', value: 'cold:tx_9' }))
     const next = vi.fn(freshResult)
@@ -338,7 +338,7 @@ describe('cold session replay', () => {
 
   it('never replays recorded errors', async () => {
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'X', { text: 'Error: boom', isError: true })
     const next = vi.fn(freshResult)
     const result = await ctx.exactlyOnce.wrap(fakeExec({ callId: 'X', agent: { session } }), next)
@@ -351,7 +351,7 @@ describe('cold session replay', () => {
     // before the wrapper sees `exec.arguments`. The projection parses the
     // same way, so a post-restart repeat of `{ v: 'a' }` finds the error.
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'old', { text: 'Error: boom', isError: true, code: 'TOOL_TIMEOUT' })
     const hook = vi.fn(() => ({ kind: 'proceed' }) as const)
     ctx.exactlyOnce.registerCheck('w_write', hook)
@@ -364,7 +364,7 @@ describe('cold session replay', () => {
 
   it('clears cold evidence on a user interjection', async () => {
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'old', { text: 'Error: boom', isError: true })
     appendUserMessage(session, 'user')
     const hook = vi.fn(() => ({ kind: 'proceed' }) as const)
@@ -377,7 +377,7 @@ describe('cold session replay', () => {
     // Compaction checkpoints and injected context are user-role messages
     // with producer kinds other than `user`; they are not interjections.
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'old', { text: 'Error: boom', isError: true })
     appendUserMessage(session, 'exactly-once-test')
     const hook = vi.fn(() => ({ kind: 'proceed' }) as const)
@@ -406,7 +406,7 @@ describe('cold session replay', () => {
 
   it('consults cold repeat evidence through hooks', async () => {
     const { ctx } = await mount({ writes: ['w_write'] })
-    const session = coldSession(ctx)
+    const session = await coldSession(ctx)
     recordWrite(session, 'old', { text: 'Error: boom', isError: true })
     const hook = vi.fn(() => ({ kind: 'proceed' }) as const)
     ctx.exactlyOnce.registerCheck('w_write', hook)
