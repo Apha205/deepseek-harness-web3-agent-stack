@@ -168,6 +168,14 @@
     baseUrl: http://127.0.0.1:9696
     apiKey: !!js process.env.PROWLARR_API_KEY
 
+- id: tool-gazelle
+  config:
+    baseUrl: !!js process.env.GAZELLE_BASE_URL || undefined
+    apiKey: !!js process.env.GAZELLE_API_KEY || undefined
+    authScheme: !!js process.env.GAZELLE_AUTH_SCHEME || undefined
+    prowlarrDbPath: /data/prowlarr/prowlarr.db
+    prowlarrIndexerName: !!js process.env.GAZELLE_PROWLARR_INDEXER || undefined
+
 - id: tool-acquisition
   config:
     torrentClients: ['qbittorrent']

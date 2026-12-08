@@ -11,6 +11,7 @@ packages:
   - dsh-haven-aol
   - dsh-royalty-router
   - dsh-tool-prowlarr
+  - dsh-tool-gazelle
   - dsh-tool-acquisition
   - dsh-observatory
   - dsh-exactly-once

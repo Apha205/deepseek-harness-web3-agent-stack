@@ -132,6 +132,7 @@ COPY dsh-royalty-router/ /opt/stack/dsh-royalty-router/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
 COPY dsh-tool-prowlarr/ /opt/stack/dsh-tool-prowlarr/
+COPY dsh-tool-gazelle/ /opt/stack/dsh-tool-gazelle/
 COPY dsh-tool-acquisition/ /opt/stack/dsh-tool-acquisition/
 COPY dsh-observatory/ /opt/stack/dsh-observatory/
 COPY dsh-exactly-once/ /opt/stack/dsh-exactly-once/
@@ -185,6 +186,7 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
       /opt/stack/dsh-arkiv /opt/stack/dsh-erc8004 \
       /opt/stack/dsh-royalty-router /opt/stack/dsh-haven-aol \
       /opt/stack/dsh-persona /opt/stack/dsh-tool-prowlarr \
+      /opt/stack/dsh-tool-gazelle \
       /opt/stack/dsh-tool-acquisition /opt/stack/dsh-observatory \
       /opt/stack/dsh-agent-herald /opt/stack/dsh-goal-autonomy \
     && DSH_HOME=/opt/dsh-skel dsh --profile acp --dump-default-config > /dev/null \
@@ -192,7 +194,7 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
        dsh --profile acp --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null \
     && DSH_HOME=/opt/dsh-skel PROWLARR_API_KEY=dummy \
        dsh --profile acp --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null \
-    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-acquisition/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot stack import gate: OK')" \
+    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-acquisition/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot stack import gate: OK')" \
     && node --check /opt/agent/seed-openmausbot.mjs && node --check /opt/agent/bot-focus.mjs \
     && node --check /opt/agent/seed-openmausbot-core.mjs \
     && node --check /opt/agent/bot-focus-core.mjs \
