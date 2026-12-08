@@ -287,7 +287,6 @@ export interface GazelleDiscoveryCandidate {
 export interface GazelleGraphResult {
   seeds: Array<{ artistId: number; name: string }>
   depth: number
-  tagFilter: string[]
   /** Populated for single-seed ego-networks: connected components of 1-hop neighbors. */
   clusters: GazelleGraphCluster[]
   /** Ranked discovery recommendations (2..depth hops for single seed; bridging candidates for multi-seed). */
@@ -335,7 +334,6 @@ export interface GazelleArtistRequest {
 export interface GazelleGraphRequest {
   seeds: GazelleArtistSelector[]
   depth?: number
-  tags?: string[]
   limit?: number
   maxNewFetches?: number
 }

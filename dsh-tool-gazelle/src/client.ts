@@ -339,11 +339,8 @@ export function normalizeYearFilter(raw: string): string {
   )
 }
 
-/** Normalize grouped results returned by `ajax.php?action=browse`. */
-export function mapBrowseItem(item: GazelleWireBrowseItem): {
-  group: GazelleBrowseGroup
-  observedArtists: Array<{ artistId: number; name: string; tags: string[] }>
-} | undefined {
+/** Normalize one grouped result returned by `ajax.php?action=browse`. */
+export function mapBrowseItem(item: GazelleWireBrowseItem): GazelleBrowseGroup | undefined {
   const groupId = toInt(item?.groupId)
   const groupName = cleanText(item?.groupName)
   if (groupId === undefined || groupId <= 0 || groupName === undefined) return undefined
@@ -378,23 +375,18 @@ export function mapBrowseItem(item: GazelleWireBrowseItem): {
   const seeders = toInt(item.totalSeeders) ?? toInt(item.seeders) ?? torrentSeeders
   const snatches = toInt(item.totalSnatched) ?? toInt(item.snatches) ?? torrentSnatches
 
-  const observedArtists = [...artistMap.entries()].map(([artistId, name]) => ({ artistId, name, tags }))
-
   return {
-    group: {
-      groupId,
-      groupName,
-      artist,
-      artistIds: [...artistMap.keys()],
-      ...groupYear !== undefined && groupYear > 0 ? { groupYear } : {},
-      releaseType,
-      tags,
-      formats: [...formats].sort(),
-      torrentCount: torrents.length,
-      seeders: Math.max(0, seeders),
-      snatches: Math.max(0, snatches),
-    },
-    observedArtists,
+    groupId,
+    groupName,
+    artist,
+    artistIds: [...artistMap.keys()],
+    ...groupYear !== undefined && groupYear > 0 ? { groupYear } : {},
+    releaseType,
+    tags,
+    formats: [...formats].sort(),
+    torrentCount: torrents.length,
+    seeders: Math.max(0, seeders),
+    snatches: Math.max(0, snatches),
   }
 }
 
@@ -657,14 +649,12 @@ export class GazelleClient {
     const recommendations = this.store.discover({
       seeds: resolvedSeeds,
       depth,
-      ...request.tags !== undefined ? { tags: request.tags } : {},
       limit,
     })
 
     return {
       seeds: resolvedSeeds,
       depth,
-      tagFilter: (request.tags ?? []).map(t => t.trim().toLowerCase()).filter(t => t !== ''),
       clusters,
       recommendations,
       neighborEdgesCount,
@@ -773,18 +763,10 @@ export class GazelleClient {
     }
     const wire = response as GazelleWireBrowseResponse
     const results: GazelleBrowseGroup[] = []
-    const observed: Array<{ artistId: number; name: string; tags: string[] }> = []
 
     for (const item of wire.results ?? []) {
       const mapped = mapBrowseItem(item)
-      if (mapped === undefined) continue
-      results.push(mapped.group)
-      observed.push(...mapped.observedArtists)
-    }
-
-    // Quietly enrich SQLite artist/tag index from browse observations.
-    if (observed.length > 0) {
-      this.store.observeBrowseArtists(observed)
+      if (mapped !== undefined) results.push(mapped)
     }
 
     return {

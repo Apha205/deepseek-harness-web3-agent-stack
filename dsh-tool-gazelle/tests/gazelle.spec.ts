@@ -460,7 +460,7 @@ describe('ontology mapping & persistent SQLite graph store', () => {
     client2.close()
   })
 
-  it('supports multi-seed bridging discovery, tag filtering, and shortest paths (collaborator + similarity)', async () => {
+  it('supports multi-seed bridging discovery and shortest paths (collaborator + similarity) without polluting graph.db on browse', async () => {
     const store = new GazelleGraphStore({ dbPath: ':memory:' })
     const client = new GazelleClient({
       baseUrl,
@@ -481,17 +481,8 @@ describe('ontology mapping & persistent SQLite graph store', () => {
     expect(topBridges).toContain('Stars of the Lid')
     expect(topBridges).toContain('Tim Hecker')
 
-    // Tag-filtered discovery after Squarepusher & Brian Eno tags are known in SQLite.
-    await client.getArtist({ artistName: 'Squarepusher' })
-    const ambientOnly = await client.exploreGraph({
-      seeds: [{ artistName: 'Boards & Tape' }],
-      depth: 2,
-      tags: ['ambient'],
-    })
-    expect(ambientOnly.recommendations.map(r => r.name)).toContain('Brian Eno')
-    expect(ambientOnly.recommendations.map(r => r.name)).not.toContain('Squarepusher')
-
     // Shortest path: Boards & Tape (10) -> Autechre (20) -> Squarepusher (100) -> Venetian Snares (200)
+    await client.getArtist({ artistName: 'Squarepusher' })
     const conn = await client.connectArtists({
       from: { artistName: 'Boards & Tape' },
       to: { artistName: 'Venetian Snares' },
@@ -501,11 +492,10 @@ describe('ontology mapping & persistent SQLite graph store', () => {
     expect(conn.path[0]!.relation).toBe('collaborator') // prefers direct collaborator edge (10 -> 20)
     expect(conn.sharedTags).toContain('idm')
 
-    // Structured browse organically seeds observed artists & tags into SQLite without overwriting full records.
+    // Structured browse leaves graph.db strictly focused on traced artists.
     const browse = await client.browseReleases({ year: '2026', tags: ['ambient'], releaseType: 'album', sort: 'random' })
     expect(browse.results).toHaveLength(1)
-    expect(store.getArtistById(888)?.name).toBe('New 2026 Artist')
-    expect(store.getArtistTags(888)).toEqual(['ambient', 'electronic'])
+    expect(store.getArtistById(888)).toBeUndefined()
     store.close()
   })
 
@@ -702,7 +692,7 @@ describe('single progressive-disclosure tool (Cordis / DSH integration)', () => 
     expect(normalizeYearFilter('1995-2000')).toBe('1995-2000')
     expect(normalizeYearFilter('2020-')).toBe('2020-')
     expect(() => normalizeYearFilter('last year')).toThrow(GazelleError)
-    expect(mapBrowseItem({ groupId: 1, groupName: 'X' })?.group.groupName).toBe('X')
+    expect(mapBrowseItem({ groupId: 1, groupName: 'X' })?.groupName).toBe('X')
 
     // Validation & unconfigured error handling
     const bad = await call('gazelle_music', {})

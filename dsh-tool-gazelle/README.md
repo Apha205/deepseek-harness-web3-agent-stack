@@ -12,14 +12,14 @@ Progressive disclosure over one minimal tool schema:
   - Compact Level-1 overview: top tags, stats, short bio, top similar artists, top collaborators across all 8 Gazelle roles (`main`, `guest`, `remixer`, `composer`, `conductor`, `dj`, `producer`, `arranger`), and a one-line drill-down hint.
 - **Discography:** `gazelle_music({ artist: "Boards of Canada", view: "discography", releasesOnly: true })`
   - Bounded release groups with years, release types, artist roles, formats, seeders, and snatches.
-- **Graph & discovery:** `gazelle_music({ artist: "Boards of Canada", view: "graph", depth: 2, tags: ["ambient"] })`
+- **Graph & discovery:** `gazelle_music({ artist: "Boards of Canada", view: "graph", depth: 2 })`
   - Neighbor-to-neighbor 1-hop clusters plus ranked deeper recommendations (`depth` 2–4).
-- **Multi-seed bridging:** `gazelle_music({ artists: ["Artist A", "Artist B"], tags: ["ambient"] })`
+- **Multi-seed bridging:** `gazelle_music({ artists: ["Artist A", "Artist B"] })`
   - Finds artists bridging multiple seeds across the accumulated graph.
 - **Artist connection:** `gazelle_music({ artist: "Artist A", connectTo: "Artist B" })`
   - Shortest similarity or collaborator path between two artists, plus shared tags and collaborators.
 - **Structured catalog browse:** `gazelle_music({ year: "2026", tags: ["ambient"], releaseType: "album", sort: "snatched" })` (or `sort: "random"`)
-  - Pushes `year` (exact `YYYY` or ranges like `"1995-2000"`), `taglist`, `releasetype`, and `order_by` (`snatched`, `seeders`, `time`, `year`, `random`) down to Gazelle's `action=browse`, returning grouped music releases while organically seeding observed artists/tags into `graph.db`.
+  - Pushes `year` (exact `YYYY` or ranges like `"1995-2000"`), `taglist`, `releasetype`, and `order_by` (`snatched`, `seeders`, `time`, `year`, `random`) directly to Gazelle's `action=browse`, returning grouped music releases without adding browse stubs to `graph.db`.
 
 Use `id:<number>` anywhere an artist string is accepted to target a specific numeric Gazelle artist ID; bare strings (including numeric band names like `"2814"`) always resolve by name.
 

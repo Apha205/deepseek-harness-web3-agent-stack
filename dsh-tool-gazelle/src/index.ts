@@ -239,9 +239,8 @@ export function formatDiscography(artist: GazelleArtist): string {
 /** Progressive drill-down: clusters + multi-hop or multi-seed discovery. */
 export function formatGraphResult(graph: GazelleGraphResult): string {
   const seedLabel = graph.seeds.map(s => `${s.name} (id:${s.artistId})`).join(' + ')
-  const tagNote = graph.tagFilter.length > 0 ? ` · tag filter: ${graph.tagFilter.join(', ')}` : ''
   const lines: string[] = [
-    `Music graph for ${seedLabel} (depth ${graph.depth}${tagNote})`,
+    `Music graph for ${seedLabel} (depth ${graph.depth})`,
   ]
   if (graph.clusters.length > 0) {
     lines.push(`1-hop clusters (${graph.clusters.length}, ${graph.neighborEdgesCount} inter-neighbor edge(s)):`)
@@ -345,8 +344,8 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
     name: toolName,
     description: [
       'Explore music artists, role-typed collaborators, discographies, genre clusters, multi-hop recommendations, artist connections, and structured catalog browsing (by taglist, year/range, releaseType, and sort order such as snatched/random/seeders) via Gazelle.',
-      'Start with `artist` (default view="summary") for a compact overview; drill down with view="discography", view="graph" (single `artist` or multi-seed `artists`, optional `tags`/`depth`), or `connectTo`.',
-      'For seedless discovery (e.g. "a random album from 2026" or "top ambient albums from 1995-2000"), omit `artist` and pass `year`, `tags`, `releaseType`, and/or `sort` (snatched|seeders|time|year|random).',
+      'Start with `artist` (default view="summary") for a compact overview; drill down with view="discography", view="graph" (single `artist` or multi-seed `artists`, optional `depth`), or `connectTo`.',
+      'For seedless catalog discovery (e.g. "a random album from 2026" or "top ambient albums from 1995-2000"), omit `artist` and pass `year`, `tags`, `releaseType`, and/or `sort` (snatched|seeders|time|year|random).',
       'Read-only metadata tool; pair with prowlarr_search when ready to find downloadable releases.',
     ].join(' '),
     parameters: {
@@ -354,7 +353,7 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
       artists: { type: 'array', items: { type: 'string' }, description: 'Multiple artist names (or `id:<number>`) for multi-seed bridging discovery' },
       view: { type: 'string', enum: GAZELLE_VIEWS, description: 'Detail level (default "summary", or auto "browse" when filtering without an artist): "summary", "discography", "graph", or "browse"' },
       connectTo: { type: 'string', description: 'Second artist name (or `id:<number>`) to find how `artist` connects to it' },
-      tags: { type: 'array', items: { type: 'string' }, description: 'Genre/tag filter (pushed to Gazelle `taglist` in browse mode, or filters graph recommendations)' },
+      tags: { type: 'array', items: { type: 'string' }, description: 'Browse genre/tag filter pushed directly to Gazelle `taglist` (AND-matched)' },
       year: { type: 'string', description: 'Browse release year filter: exact `YYYY` (e.g. "2026") or range (`"1995-2000"`, `"-2000"`, `"2020-"`)' },
       releaseType: { type: 'string', enum: GAZELLE_RELEASE_TYPE_FILTERS, description: 'Browse release type filter (e.g. "album", "ep", "single", "soundtrack", "live")' },
       sort: { type: 'string', enum: GAZELLE_BROWSE_SORTS, description: `Browse sort order (default "${DEFAULT_BROWSE_SORT}"): "snatched", "seeders", "time", "year", or "random"` },
@@ -440,7 +439,6 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
         const graph = await client.exploreGraph({
           seeds: rawSeeds.map(parseArtistSelector),
           ...args.depth !== undefined ? { depth: args.depth } : {},
-          ...args.tags !== undefined ? { tags: args.tags } : {},
           limit: Math.min(args.limit ?? DEFAULT_DISCOVERY_LIMIT, MAX_DISCOVERY_LIMIT),
         }, exec.signal)
         return { mode: 'graph', text: formatGraphResult(graph) }
@@ -463,7 +461,6 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
         const graph = await client.exploreGraph({
           seeds: [selector],
           ...args.depth !== undefined ? { depth: args.depth } : {},
-          ...args.tags !== undefined ? { tags: args.tags } : {},
           limit: Math.min(args.limit ?? DEFAULT_DISCOVERY_LIMIT, MAX_DISCOVERY_LIMIT),
         }, exec.signal)
         return { mode: 'graph', text: formatGraphResult(graph) }
