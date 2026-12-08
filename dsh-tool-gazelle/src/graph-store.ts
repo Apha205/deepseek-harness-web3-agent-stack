@@ -65,17 +65,37 @@ export interface GraphStoreOptions {
   now?: () => number
 }
 
+interface ArtistProfileBlob {
+  vanityHouse?: boolean
+  image?: string
+  bio?: string
+  stats?: GazelleArtistStats
+  tags?: GazelleTagCount[]
+  releases?: GazelleReleaseGroup[]
+}
+
 interface ArtistRow {
-  artist_id: number
+  id: number
   name: string
-  vanity_house: number
-  image: string | null
-  bio: string | null
-  stats_json: string | null
-  tags_json: string | null
-  releases_json: string | null
+  profile_json: string | null
   artist_fetched_at: number | null
   similar_fetched_at: number | null
+}
+
+interface EdgeRow {
+  target_id: number
+  name: string
+  weight: number
+  meta_json: string | null
+}
+
+interface SimilarEdgeMeta {
+  similarId?: number
+}
+
+interface CollabEdgeMeta {
+  roles?: GazelleRoleName[]
+  sampleGroups?: string[]
 }
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -87,12 +107,9 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function normalizeTag(tag: string): string {
-  return tag.trim().toLowerCase()
-}
-
 /**
- * Persistent read-through music graph backed by `node:sqlite`.
+ * Persistent read-through property graph (`artists` + `edges`) backed by
+ * Node's built-in `node:sqlite`.
  */
 export class GazelleGraphStore {
   private readonly db: DatabaseSync
@@ -117,48 +134,25 @@ export class GazelleGraphStore {
       PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS artists (
-        artist_id          INTEGER PRIMARY KEY,
+        id                 INTEGER PRIMARY KEY,
         name               TEXT NOT NULL,
         name_lower         TEXT NOT NULL,
-        vanity_house       INTEGER NOT NULL DEFAULT 0,
-        image              TEXT,
-        bio                TEXT,
-        stats_json         TEXT,
-        tags_json          TEXT,
-        releases_json      TEXT,
+        profile_json       TEXT,
         artist_fetched_at  INTEGER,
         similar_fetched_at INTEGER
       );
-      CREATE INDEX IF NOT EXISTS idx_artists_name_lower ON artists(name_lower);
+      CREATE INDEX IF NOT EXISTS idx_artists_name ON artists(name_lower);
 
-      CREATE TABLE IF NOT EXISTS artist_tags (
-        artist_id INTEGER NOT NULL,
-        tag       TEXT NOT NULL,
-        count     INTEGER NOT NULL DEFAULT 1,
-        PRIMARY KEY (artist_id, tag)
-      );
-      CREATE INDEX IF NOT EXISTS idx_artist_tags_tag ON artist_tags(tag);
-
-      CREATE TABLE IF NOT EXISTS similar_edges (
+      CREATE TABLE IF NOT EXISTS edges (
         source_id  INTEGER NOT NULL,
         target_id  INTEGER NOT NULL,
-        score      INTEGER NOT NULL DEFAULT 0,
-        similar_id INTEGER,
+        kind       TEXT NOT NULL,
+        weight     INTEGER NOT NULL DEFAULT 0,
+        meta_json  TEXT,
         updated_at INTEGER NOT NULL,
-        PRIMARY KEY (source_id, target_id)
+        PRIMARY KEY (source_id, target_id, kind)
       );
-      CREATE INDEX IF NOT EXISTS idx_similar_edges_source ON similar_edges(source_id, score DESC);
-
-      CREATE TABLE IF NOT EXISTS collab_edges (
-        source_id          INTEGER NOT NULL,
-        target_id          INTEGER NOT NULL,
-        roles_json         TEXT NOT NULL,
-        shared_groups      INTEGER NOT NULL DEFAULT 1,
-        sample_groups_json TEXT NOT NULL,
-        updated_at         INTEGER NOT NULL,
-        PRIMARY KEY (source_id, target_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_collab_edges_source ON collab_edges(source_id, shared_groups DESC);
+      CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id, kind, weight DESC);
     `)
   }
 
@@ -175,25 +169,23 @@ export class GazelleGraphStore {
   }
 
   private rowToRecord(row: ArtistRow): StoredArtistRecord {
-    const stats = parseJson<GazelleArtistStats | undefined>(row.stats_json, undefined)
-    const tags = parseJson<GazelleTagCount[]>(row.tags_json, [])
-    const releases = parseJson<GazelleReleaseGroup[]>(row.releases_json, [])
+    const profile = parseJson<ArtistProfileBlob>(row.profile_json, {})
     return {
-      artistId: row.artist_id,
+      artistId: row.id,
       name: row.name,
-      vanityHouse: row.vanity_house === 1,
-      ...row.image !== null ? { image: row.image } : {},
-      ...row.bio !== null ? { bio: row.bio } : {},
-      ...stats !== undefined ? { stats } : {},
-      tags,
-      releases,
+      vanityHouse: profile.vanityHouse === true,
+      ...profile.image !== undefined ? { image: profile.image } : {},
+      ...profile.bio !== undefined ? { bio: profile.bio } : {},
+      ...profile.stats !== undefined ? { stats: profile.stats } : {},
+      tags: profile.tags ?? [],
+      releases: profile.releases ?? [],
       ...row.artist_fetched_at !== null ? { artistFetchedAt: row.artist_fetched_at } : {},
       ...row.similar_fetched_at !== null ? { similarFetchedAt: row.similar_fetched_at } : {},
     }
   }
 
   getArtistById(artistId: number): StoredArtistRecord | undefined {
-    const row = this.db.prepare('SELECT * FROM artists WHERE artist_id = ?').get(artistId) as ArtistRow | undefined
+    const row = this.db.prepare('SELECT id, name, profile_json, artist_fetched_at, similar_fetched_at FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined
     return row !== undefined ? this.rowToRecord(row) : undefined
   }
 
@@ -201,12 +193,12 @@ export class GazelleGraphStore {
     const lower = name.trim().toLowerCase()
     if (lower === '') return undefined
     const row = this.db
-      .prepare('SELECT * FROM artists WHERE name_lower = ? ORDER BY COALESCE(artist_fetched_at, 0) DESC LIMIT 1')
+      .prepare('SELECT id, name, profile_json, artist_fetched_at, similar_fetched_at FROM artists WHERE name_lower = ? ORDER BY COALESCE(artist_fetched_at, 0) DESC LIMIT 1')
       .get(lower) as ArtistRow | undefined
     return row !== undefined ? this.rowToRecord(row) : undefined
   }
 
-  /** Build a full normalized {@link GazelleArtist} from stored artist, similar, and collab rows. */
+  /** Build a full normalized {@link GazelleArtist} from stored artist and edge rows. */
   assembleArtist(
     record: StoredArtistRecord,
     options: { releasesOnly?: boolean; releaseLimit?: number; collaboratorLimit?: number } = {},
@@ -242,75 +234,48 @@ export class GazelleGraphStore {
     }
   }
 
-  /** Persist a full artist ontology payload (node, tags, similar edges, and role-typed collaborators). */
+  /** Persist a full artist ontology payload (node profile, similar edges, and role-typed collaborator edges). */
   saveArtist(artist: GazelleArtist): void {
     const ts = this.now()
+    const profile: ArtistProfileBlob = {
+      vanityHouse: artist.vanityHouse,
+      ...artist.image !== undefined ? { image: artist.image } : {},
+      ...artist.bio !== undefined ? { bio: artist.bio } : {},
+      stats: artist.statistics,
+      tags: artist.tags,
+      releases: artist.releases,
+    }
+
     this.db.exec('BEGIN')
     try {
       this.db.prepare(`
-        INSERT INTO artists (
-          artist_id, name, name_lower, vanity_house, image, bio,
-          stats_json, tags_json, releases_json, artist_fetched_at, similar_fetched_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(artist_id) DO UPDATE SET
+        INSERT INTO artists (id, name, name_lower, profile_json, artist_fetched_at, similar_fetched_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           name_lower = excluded.name_lower,
-          vanity_house = excluded.vanity_house,
-          image = excluded.image,
-          bio = excluded.bio,
-          stats_json = excluded.stats_json,
-          tags_json = excluded.tags_json,
-          releases_json = excluded.releases_json,
+          profile_json = excluded.profile_json,
           artist_fetched_at = excluded.artist_fetched_at,
           similar_fetched_at = excluded.similar_fetched_at
       `).run(
         artist.artistId,
         artist.name,
         artist.name.toLowerCase(),
-        artist.vanityHouse ? 1 : 0,
-        artist.image ?? null,
-        artist.bio ?? null,
-        JSON.stringify(artist.statistics),
-        JSON.stringify(artist.tags),
-        JSON.stringify(artist.releases),
+        JSON.stringify(profile),
         ts,
         ts,
       )
 
-      // Replace tags for this artist.
-      this.db.prepare('DELETE FROM artist_tags WHERE artist_id = ?').run(artist.artistId)
-      const insertTag = this.db.prepare('INSERT OR REPLACE INTO artist_tags (artist_id, tag, count) VALUES (?, ?, ?)')
-      for (const tag of artist.tags) {
-        insertTag.run(artist.artistId, normalizeTag(tag.name), tag.count)
-      }
-
-      // Upsert similar artists as stub nodes + symmetric edges.
       this.upsertSimilarListInTx(artist.artistId, artist.similarArtists, ts)
 
-      // Upsert collaborators as stub nodes + bidirectional collaborator edges.
-      const upsertStub = this.db.prepare(`
-        INSERT INTO artists (artist_id, name, name_lower)
-        VALUES (?, ?, ?)
-        ON CONFLICT(artist_id) DO UPDATE SET
-          name = CASE WHEN artists.artist_fetched_at IS NULL THEN excluded.name ELSE artists.name END,
-          name_lower = CASE WHEN artists.artist_fetched_at IS NULL THEN excluded.name_lower ELSE artists.name_lower END
-      `)
-      const upsertCollab = this.db.prepare(`
-        INSERT INTO collab_edges (source_id, target_id, roles_json, shared_groups, sample_groups_json, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(source_id, target_id) DO UPDATE SET
-          roles_json = excluded.roles_json,
-          shared_groups = MAX(collab_edges.shared_groups, excluded.shared_groups),
-          sample_groups_json = excluded.sample_groups_json,
-          updated_at = excluded.updated_at
-      `)
+      const upsertStub = this.prepareStubUpsert()
+      const upsertEdge = this.prepareEdgeUpsert()
       for (const c of artist.collaborators) {
         if (c.artistId === artist.artistId) continue
         upsertStub.run(c.artistId, c.name, c.name.toLowerCase())
-        const rolesJson = JSON.stringify(c.roles)
-        const samplesJson = JSON.stringify(c.sampleGroups)
-        upsertCollab.run(artist.artistId, c.artistId, rolesJson, c.sharedGroups, samplesJson, ts)
-        upsertCollab.run(c.artistId, artist.artistId, rolesJson, c.sharedGroups, samplesJson, ts)
+        const metaJson = JSON.stringify({ roles: c.roles, sampleGroups: c.sampleGroups } satisfies CollabEdgeMeta)
+        upsertEdge.run(artist.artistId, c.artistId, 'collab', c.sharedGroups, metaJson, ts)
+        upsertEdge.run(c.artistId, artist.artistId, 'collab', c.sharedGroups, metaJson, ts)
       }
 
       this.db.exec('COMMIT')
@@ -329,11 +294,11 @@ export class GazelleGraphStore {
       if (existing === undefined) {
         const name = artistName?.trim() || `Artist #${artistId}`
         this.db.prepare(`
-          INSERT INTO artists (artist_id, name, name_lower, similar_fetched_at)
+          INSERT INTO artists (id, name, name_lower, similar_fetched_at)
           VALUES (?, ?, ?, ?)
         `).run(artistId, name, name.toLowerCase(), ts)
       } else {
-        this.db.prepare('UPDATE artists SET similar_fetched_at = ? WHERE artist_id = ?').run(ts, artistId)
+        this.db.prepare('UPDATE artists SET similar_fetched_at = ? WHERE id = ?').run(ts, artistId)
       }
       this.upsertSimilarListInTx(artistId, similar, ts)
       this.db.exec('COMMIT')
@@ -343,86 +308,82 @@ export class GazelleGraphStore {
     }
   }
 
-  private upsertSimilarListInTx(artistId: number, similar: readonly GazelleSimilarArtist[], ts: number): void {
-    const upsertStub = this.db.prepare(`
-      INSERT INTO artists (artist_id, name, name_lower)
+  private prepareStubUpsert() {
+    return this.db.prepare(`
+      INSERT INTO artists (id, name, name_lower)
       VALUES (?, ?, ?)
-      ON CONFLICT(artist_id) DO UPDATE SET
+      ON CONFLICT(id) DO UPDATE SET
         name = CASE WHEN artists.artist_fetched_at IS NULL THEN excluded.name ELSE artists.name END,
         name_lower = CASE WHEN artists.artist_fetched_at IS NULL THEN excluded.name_lower ELSE artists.name_lower END
     `)
-    const upsertEdge = this.db.prepare(`
-      INSERT INTO similar_edges (source_id, target_id, score, similar_id, updated_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(source_id, target_id) DO UPDATE SET
-        score = MAX(similar_edges.score, excluded.score),
-        similar_id = COALESCE(excluded.similar_id, similar_edges.similar_id),
+  }
+
+  private prepareEdgeUpsert() {
+    return this.db.prepare(`
+      INSERT INTO edges (source_id, target_id, kind, weight, meta_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_id, target_id, kind) DO UPDATE SET
+        weight = MAX(edges.weight, excluded.weight),
+        meta_json = COALESCE(excluded.meta_json, edges.meta_json),
         updated_at = excluded.updated_at
     `)
+  }
+
+  private upsertSimilarListInTx(artistId: number, similar: readonly GazelleSimilarArtist[], ts: number): void {
+    const upsertStub = this.prepareStubUpsert()
+    const upsertEdge = this.prepareEdgeUpsert()
     for (const s of similar) {
       if (s.artistId === artistId) continue
       upsertStub.run(s.artistId, s.name, s.name.toLowerCase())
-      upsertEdge.run(artistId, s.artistId, s.score, s.similarId ?? null, ts)
+      const metaJson = s.similarId !== undefined ? JSON.stringify({ similarId: s.similarId } satisfies SimilarEdgeMeta) : null
+      upsertEdge.run(artistId, s.artistId, 'similar', s.score, metaJson, ts)
       // Similarity in Gazelle is symmetric (shared SimilarID tuple); record reverse edge too.
-      upsertEdge.run(s.artistId, artistId, s.score, s.similarId ?? null, ts)
+      upsertEdge.run(s.artistId, artistId, 'similar', s.score, metaJson, ts)
     }
   }
 
-  getSimilarNeighbors(artistId: number, limit?: number): GraphNeighborEdge[] {
+  private queryEdges(sourceId: number, kind: 'similar' | 'collab', limit?: number): EdgeRow[] {
     const sql = limit !== undefined
-      ? `SELECT e.target_id AS artist_id, a.name AS name, e.score AS score, e.similar_id AS similar_id
-         FROM similar_edges e JOIN artists a ON a.artist_id = e.target_id
-         WHERE e.source_id = ? ORDER BY e.score DESC, a.name ASC LIMIT ?`
-      : `SELECT e.target_id AS artist_id, a.name AS name, e.score AS score, e.similar_id AS similar_id
-         FROM similar_edges e JOIN artists a ON a.artist_id = e.target_id
-         WHERE e.source_id = ? ORDER BY e.score DESC, a.name ASC`
-    const rows = (limit !== undefined
-      ? this.db.prepare(sql).all(artistId, limit)
-      : this.db.prepare(sql).all(artistId)) as Array<{
-      artist_id: number
-      name: string
-      score: number
-      similar_id: number | null
-    }>
-    return rows.map(r => ({
-      artistId: r.artist_id,
-      name: r.name,
-      score: r.score,
-      ...r.similar_id !== null ? { similarId: r.similar_id } : {},
-    }))
+      ? `SELECT e.target_id, a.name, e.weight, e.meta_json
+         FROM edges e JOIN artists a ON a.id = e.target_id
+         WHERE e.source_id = ? AND e.kind = ? ORDER BY e.weight DESC, a.name ASC LIMIT ?`
+      : `SELECT e.target_id, a.name, e.weight, e.meta_json
+         FROM edges e JOIN artists a ON a.id = e.target_id
+         WHERE e.source_id = ? AND e.kind = ? ORDER BY e.weight DESC, a.name ASC`
+    return (limit !== undefined
+      ? this.db.prepare(sql).all(sourceId, kind, limit)
+      : this.db.prepare(sql).all(sourceId, kind)) as unknown as EdgeRow[]
+  }
+
+  getSimilarNeighbors(artistId: number, limit?: number): GraphNeighborEdge[] {
+    return this.queryEdges(artistId, 'similar', limit).map(r => {
+      const meta = parseJson<SimilarEdgeMeta>(r.meta_json, {})
+      return {
+        artistId: r.target_id,
+        name: r.name,
+        score: r.weight,
+        ...meta.similarId !== undefined ? { similarId: meta.similarId } : {},
+      }
+    })
   }
 
   getCollaborators(artistId: number, limit?: number): GraphCollabEdge[] {
-    const sql = limit !== undefined
-      ? `SELECT e.target_id AS artist_id, a.name AS name, e.roles_json, e.shared_groups, e.sample_groups_json
-         FROM collab_edges e JOIN artists a ON a.artist_id = e.target_id
-         WHERE e.source_id = ? ORDER BY e.shared_groups DESC, a.name ASC LIMIT ?`
-      : `SELECT e.target_id AS artist_id, a.name AS name, e.roles_json, e.shared_groups, e.sample_groups_json
-         FROM collab_edges e JOIN artists a ON a.artist_id = e.target_id
-         WHERE e.source_id = ? ORDER BY e.shared_groups DESC, a.name ASC`
-    const rows = (limit !== undefined
-      ? this.db.prepare(sql).all(artistId, limit)
-      : this.db.prepare(sql).all(artistId)) as Array<{
-      artist_id: number
-      name: string
-      roles_json: string
-      shared_groups: number
-      sample_groups_json: string
-    }>
-    return rows.map(r => ({
-      artistId: r.artist_id,
-      name: r.name,
-      roles: parseJson<GazelleRoleName[]>(r.roles_json, []),
-      sharedGroups: r.shared_groups,
-      sampleGroups: parseJson<string[]>(r.sample_groups_json, []),
-    }))
+    return this.queryEdges(artistId, 'collab', limit).map(r => {
+      const meta = parseJson<CollabEdgeMeta>(r.meta_json, {})
+      return {
+        artistId: r.target_id,
+        name: r.name,
+        roles: meta.roles ?? [],
+        sharedGroups: r.weight,
+        sampleGroups: meta.sampleGroups ?? [],
+      }
+    })
   }
 
   getArtistTags(artistId: number): string[] {
-    const rows = this.db
-      .prepare('SELECT tag FROM artist_tags WHERE artist_id = ? ORDER BY count DESC, tag ASC')
-      .all(artistId) as Array<{ tag: string }>
-    return rows.map(r => r.tag)
+    const record = this.getArtistById(artistId)
+    if (record === undefined) return []
+    return record.tags.map(t => t.name.trim().toLowerCase()).filter(t => t !== '')
   }
 
   /**
