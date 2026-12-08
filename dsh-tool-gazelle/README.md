@@ -18,6 +18,8 @@ Progressive disclosure over one minimal tool schema:
   - Finds artists bridging multiple seeds across the accumulated graph.
 - **Artist connection:** `gazelle_music({ artist: "Artist A", connectTo: "Artist B" })`
   - Shortest similarity or collaborator path between two artists, plus shared tags and collaborators.
+- **Structured catalog browse:** `gazelle_music({ year: "2026", tags: ["ambient"], releaseType: "album", sort: "snatched" })` (or `sort: "random"`)
+  - Pushes `year` (exact `YYYY` or ranges like `"1995-2000"`), `taglist`, `releasetype`, and `order_by` (`snatched`, `seeders`, `time`, `year`, `random`) down to Gazelle's `action=browse`, returning grouped music releases while organically seeding observed artists/tags into `graph.db`.
 
 Use `id:<number>` anywhere an artist string is accepted to target a specific numeric Gazelle artist ID; bare strings (including numeric band names like `"2814"`) always resolve by name.
 

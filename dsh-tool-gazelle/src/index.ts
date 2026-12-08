@@ -23,6 +23,8 @@ import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import {
+  DEFAULT_BROWSE_LIMIT,
+  DEFAULT_BROWSE_SORT,
   DEFAULT_DISCOVERY_LIMIT,
   DEFAULT_GRAPH_DEPTH,
   DEFAULT_MIN_SPACING_MS,
@@ -31,15 +33,22 @@ import {
   DEFAULT_RELEASE_LIMIT,
   GazelleClient,
   GazelleError,
+  MAX_BROWSE_LIMIT,
   MAX_DISCOVERY_LIMIT,
   MAX_GRAPH_DEPTH,
   parseArtistSelector,
 } from './client.ts'
 import { DEFAULT_GRAPH_TTL_MS } from './graph-store.ts'
-import { GAZELLE_AUTH_SCHEMES, GAZELLE_VIEWS } from './types.ts'
+import {
+  GAZELLE_AUTH_SCHEMES,
+  GAZELLE_BROWSE_SORTS,
+  GAZELLE_RELEASE_TYPE_FILTERS,
+  GAZELLE_VIEWS,
+} from './types.ts'
 import type {
   GazelleArtist,
   GazelleAuthScheme,
+  GazelleBrowseResult,
   GazelleConnectionResult,
   GazelleGraphResult,
   GazelleView,
@@ -50,7 +59,9 @@ export {
   GazelleClient,
   GazelleError,
   mapArtist,
+  mapBrowseItem,
   mapSimilarArtists,
+  normalizeYearFilter,
   parseArtistSelector,
   REDACTED,
   redactText,
@@ -287,9 +298,37 @@ export function formatConnection(conn: GazelleConnectionResult): string {
   return lines.join('\n')
 }
 
+/** Structured server-side browse results (`action=browse`). */
+export function formatBrowseResult(browse: GazelleBrowseResult): string {
+  const filterParts: string[] = [`sort: ${browse.filters.sort}`]
+  if (browse.filters.year !== undefined) filterParts.push(`year: ${browse.filters.year}`)
+  if (browse.filters.releaseType !== undefined) filterParts.push(`type: ${browse.filters.releaseType}`)
+  if (browse.filters.tags.length > 0) filterParts.push(`tags: ${browse.filters.tags.join(', ')}`)
+  if (browse.filters.query !== undefined) filterParts.push(`query: "${browse.filters.query}"`)
+
+  if (browse.results.length === 0) {
+    return `No music releases matched (${filterParts.join(' · ')}).`
+  }
+
+  const pageNote = browse.pages > 1 ? ` · page ${browse.currentPage}/${browse.pages}` : ''
+  const lines: string[] = [
+    `Found ${browse.results.length} release(s) (${filterParts.join(' · ')}${pageNote}):`,
+    '',
+  ]
+  browse.results.forEach((r, idx) => {
+    const year = r.groupYear !== undefined ? String(r.groupYear) : 'n/a'
+    const fmts = r.formats.length > 0 ? ` · ${r.formats.join('/')}` : ''
+    const tags = r.tags.length > 0 ? ` · tags: ${r.tags.slice(0, 5).join(', ')}` : ''
+    const idHint = r.artistIds.length === 1 ? ` (id:${r.artistIds[0]})` : ''
+    lines.push(`${idx + 1}. ${r.artist}${idHint} — ${r.groupName} [${year}, ${r.releaseType}, groupId: ${r.groupId}${fmts} · snatches: ${r.snatches}, seeders: ${r.seeders}${tags}]`)
+  })
+  lines.push('', 'To acquire a pick, pass "<artist> <album>" to prowlarr_search.', UNTRUSTED_NOTE)
+  return lines.join('\n')
+}
+
 // ── Single Progressive-Disclosure Tool ─────────────────────────────────────
 
-type GazelleMusicMode = 'summary' | 'discography' | 'graph' | 'connect'
+type GazelleMusicMode = 'summary' | 'discography' | 'graph' | 'connect' | 'browse'
 
 function invalid(message: string): never {
   throw new GazelleError(message, 'GAZELLE_INVALID_REQUEST')
@@ -305,16 +344,22 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
   const musicTool = defineTool({
     name: toolName,
     description: [
-      'Explore music artists, role-typed collaborators, discographies, genre clusters, multi-hop recommendations, and artist-to-artist connections via Gazelle.',
-      'Start with `artist` (default view="summary") for a compact overview; drill down with view="discography", view="graph" (single `artist` or multi-seed `artists`, optional `tags`/`depth`), or `connectTo` to find paths between two artists.',
+      'Explore music artists, role-typed collaborators, discographies, genre clusters, multi-hop recommendations, artist connections, and structured catalog browsing (by taglist, year/range, releaseType, and sort order such as snatched/random/seeders) via Gazelle.',
+      'Start with `artist` (default view="summary") for a compact overview; drill down with view="discography", view="graph" (single `artist` or multi-seed `artists`, optional `tags`/`depth`), or `connectTo`.',
+      'For seedless discovery (e.g. "a random album from 2026" or "top ambient albums from 1995-2000"), omit `artist` and pass `year`, `tags`, `releaseType`, and/or `sort` (snatched|seeders|time|year|random).',
       'Read-only metadata tool; pair with prowlarr_search when ready to find downloadable releases.',
     ].join(' '),
     parameters: {
       artist: { type: 'string', description: 'Artist name (or `id:<number>` for a numeric Gazelle ID)' },
       artists: { type: 'array', items: { type: 'string' }, description: 'Multiple artist names (or `id:<number>`) for multi-seed bridging discovery' },
-      view: { type: 'string', enum: GAZELLE_VIEWS, description: 'Detail level (default "summary"): "summary", "discography", or "graph"' },
+      view: { type: 'string', enum: GAZELLE_VIEWS, description: 'Detail level (default "summary", or auto "browse" when filtering without an artist): "summary", "discography", "graph", or "browse"' },
       connectTo: { type: 'string', description: 'Second artist name (or `id:<number>`) to find how `artist` connects to it' },
-      tags: { type: 'array', items: { type: 'string' }, description: 'Optional genre/tag filter for recommendations (view="graph" or `artists`)' },
+      tags: { type: 'array', items: { type: 'string' }, description: 'Genre/tag filter (pushed to Gazelle `taglist` in browse mode, or filters graph recommendations)' },
+      year: { type: 'string', description: 'Browse release year filter: exact `YYYY` (e.g. "2026") or range (`"1995-2000"`, `"-2000"`, `"2020-"`)' },
+      releaseType: { type: 'string', enum: GAZELLE_RELEASE_TYPE_FILTERS, description: 'Browse release type filter (e.g. "album", "ep", "single", "soundtrack", "live")' },
+      sort: { type: 'string', enum: GAZELLE_BROWSE_SORTS, description: `Browse sort order (default "${DEFAULT_BROWSE_SORT}"): "snatched", "seeders", "time", "year", or "random"` },
+      query: { type: 'string', description: 'Optional browse search terms combined with year/tags/releaseType' },
+      page: { type: 'integer', description: 'Browse results page number (1-based, default 1)' },
       depth: { type: 'integer', description: `Traversal depth for view="graph" (2-${MAX_GRAPH_DEPTH}, default ${DEFAULT_GRAPH_DEPTH})` },
       releasesOnly: { type: 'boolean', description: 'For view="discography": main-artist releases only (default false)' },
       limit: { type: 'integer', description: 'Maximum releases or recommendations to return' },
@@ -324,7 +369,7 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
         type: 'object',
         additionalProperties: false,
         properties: {
-          mode: { type: 'string', enum: ['summary', 'discography', 'graph', 'connect'] as const, required: true },
+          mode: { type: 'string', enum: ['summary', 'discography', 'graph', 'connect', 'browse'] as const, required: true },
           text: { type: 'string', required: true },
         },
       },
@@ -339,6 +384,10 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
       if (args.artists !== undefined && args.artists.length > 0) {
         return { card: 'generic', title: `Gazelle discover: ${args.artists.join(' + ')}`, kind: 'read' }
       }
+      if (args.view === 'browse' || (args.artist === undefined && (args.year !== undefined || args.tags !== undefined || args.releaseType !== undefined || args.sort !== undefined || args.query !== undefined))) {
+        const parts = [args.releaseType, args.year, args.tags?.join(','), args.sort].filter(Boolean).join(' ')
+        return { card: 'generic', title: `Gazelle browse${parts !== '' ? `: ${parts}` : ''}`, kind: 'search' }
+      }
       const view = args.view ?? 'summary'
       return { card: 'generic', title: `Gazelle ${view}: ${args.artist ?? ''}`, kind: 'read' }
     },
@@ -346,6 +395,11 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
       const hasArtist = args.artist !== undefined && args.artist.trim() !== ''
       const hasArtists = args.artists !== undefined && args.artists.length > 0
       const hasConnectTo = args.connectTo !== undefined && args.connectTo.trim() !== ''
+      const hasBrowseFilters = (args.year !== undefined && args.year.trim() !== '')
+        || args.releaseType !== undefined
+        || args.sort !== undefined
+        || (args.query !== undefined && args.query.trim() !== '')
+        || (args.tags !== undefined && args.tags.length > 0)
 
       if (hasConnectTo) {
         if (!hasArtist) invalid('`connectTo` requires `artist` as the starting artist')
@@ -354,6 +408,25 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
           to: parseArtistSelector(args.connectTo!),
         }, exec.signal)
         return { mode: 'connect', text: formatConnection(conn) }
+      }
+
+      if (args.view === 'browse' || (!hasArtist && !hasArtists && hasBrowseFilters)) {
+        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) {
+          invalid('limit must be a positive integer')
+        }
+        if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) {
+          invalid('page must be a positive integer')
+        }
+        const browse = await client.browseReleases({
+          ...args.query !== undefined ? { query: args.query } : {},
+          ...args.year !== undefined ? { year: args.year } : {},
+          ...args.releaseType !== undefined ? { releaseType: args.releaseType } : {},
+          ...args.tags !== undefined ? { tags: args.tags } : {},
+          ...args.sort !== undefined ? { sort: args.sort } : {},
+          ...args.page !== undefined ? { page: args.page } : {},
+          limit: Math.min(args.limit ?? DEFAULT_BROWSE_LIMIT, MAX_BROWSE_LIMIT),
+        }, exec.signal)
+        return { mode: 'browse', text: formatBrowseResult(browse) }
       }
 
       if (hasArtists) {
@@ -373,7 +446,9 @@ export function createTools(client: GazelleClient, config: ResolvedConfig): [Too
         return { mode: 'graph', text: formatGraphResult(graph) }
       }
 
-      if (!hasArtist) invalid('Provide `artist` (or `artists` for multi-seed discovery)')
+      if (!hasArtist) {
+        invalid('Provide `artist`, `artists`, or browse filters (`year`, `tags`, `releaseType`, `sort`, `query`)')
+      }
 
       const view: GazelleView = args.view ?? 'summary'
       const selector = parseArtistSelector(args.artist!)

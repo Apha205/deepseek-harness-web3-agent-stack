@@ -28,6 +28,10 @@ import type {
   GazelleArtistSelector,
   GazelleArtistStats,
   GazelleAuthScheme,
+  GazelleBrowseGroup,
+  GazelleBrowseRequest,
+  GazelleBrowseResult,
+  GazelleBrowseSort,
   GazelleCollaborator,
   GazelleConnectionResult,
   GazelleConnectRequest,
@@ -35,10 +39,13 @@ import type {
   GazelleGraphRequest,
   GazelleGraphResult,
   GazelleReleaseGroup,
+  GazelleReleaseTypeFilter,
   GazelleRoleName,
   GazelleSimilarArtist,
   GazelleTagCount,
   GazelleWireArtist,
+  GazelleWireBrowseItem,
+  GazelleWireBrowseResponse,
   GazelleWireEnvelope,
   GazelleWireReleaseGroup,
   GazelleWireRoleArtist,
@@ -60,6 +67,9 @@ export const DEFAULT_GRAPH_DEPTH = 2
 export const MAX_GRAPH_DEPTH = 4
 export const DEFAULT_DISCOVERY_LIMIT = 15
 export const MAX_DISCOVERY_LIMIT = 30
+export const DEFAULT_BROWSE_LIMIT = 15
+export const MAX_BROWSE_LIMIT = 50
+export const DEFAULT_BROWSE_SORT: GazelleBrowseSort = 'snatched'
 export const DEFAULT_MAX_NEW_FETCHES = 8
 export const MAX_NEW_FETCHES = 15
 export const MAX_BIO_CHARS = 600
@@ -83,6 +93,22 @@ const RELEASE_TYPE_NAMES: Record<number, string> = {
   18: 'Concert Recording',
   19: 'DJ Mix',
   21: 'Unknown',
+}
+
+/** Human-readable release type filter → Gazelle numeric `releasetype` parameter. */
+const RELEASE_TYPE_IDS: Record<GazelleReleaseTypeFilter, number> = {
+  album: 1,
+  soundtrack: 3,
+  ep: 5,
+  anthology: 6,
+  compilation: 7,
+  single: 9,
+  live: 11,
+  remix: 13,
+  bootleg: 14,
+  mixtape: 16,
+  demo: 17,
+  dj_mix: 19,
 }
 
 /** Legacy Gazelle numeric role map (`extendedArtists` keys `1..8`) + named keys. */
@@ -299,6 +325,77 @@ function extractGroupRoles(group: GazelleWireReleaseGroup): Map<GazelleRoleName,
     pushRole('main', group.artists)
   }
   return roles
+}
+
+/** Validate Gazelle `year` filter syntax: `YYYY`, `YYYY-YYYY`, `-YYYY`, or `YYYY-`. */
+export function normalizeYearFilter(raw: string): string {
+  const trimmed = raw.trim()
+  if (/^\d{4}$/.test(trimmed) || /^\d{4}-\d{4}$/.test(trimmed) || /^-\d{4}$/.test(trimmed) || /^\d{4}-$/.test(trimmed)) {
+    return trimmed
+  }
+  throw new GazelleError(
+    `Invalid year filter "${trimmed}": use YYYY (e.g. "2026") or a range like "1995-2000", "-2000", or "2020-"`,
+    'GAZELLE_INVALID_REQUEST',
+  )
+}
+
+/** Normalize grouped results returned by `ajax.php?action=browse`. */
+export function mapBrowseItem(item: GazelleWireBrowseItem): {
+  group: GazelleBrowseGroup
+  observedArtists: Array<{ artistId: number; name: string; tags: string[] }>
+} | undefined {
+  const groupId = toInt(item?.groupId)
+  const groupName = cleanText(item?.groupName)
+  if (groupId === undefined || groupId <= 0 || groupName === undefined) return undefined
+
+  const tags = Array.isArray(item.tags)
+    ? item.tags.map(cleanText).filter((t): t is string => t !== undefined)
+    : []
+  const groupYear = toInt(item.groupYear)
+  const releaseType = typeof item.releaseType === 'number'
+    ? (RELEASE_TYPE_NAMES[item.releaseType] ?? `Type ${item.releaseType}`)
+    : (cleanText(item.releaseType) ?? 'Release')
+
+  const formats = new Set<string>()
+  const artistMap = new Map<number, string>()
+  const torrents = Array.isArray(item.torrents) ? item.torrents : []
+  let torrentSeeders = 0
+  let torrentSnatches = 0
+
+  for (const t of torrents) {
+    const fmt = cleanText(t?.format)
+    if (fmt !== undefined) formats.add(fmt)
+    torrentSeeders += toNonNegInt(t?.seeders, 0)
+    torrentSnatches += toNonNegInt(t?.snatches, 0)
+    for (const a of t?.artists ?? []) {
+      const id = toInt(a?.id)
+      const name = cleanText(a?.name)
+      if (id !== undefined && id > 0 && name !== undefined) artistMap.set(id, name)
+    }
+  }
+
+  const artist = cleanText(item.artist) ?? ([...artistMap.values()].join(', ') || 'Various Artists')
+  const seeders = toInt(item.totalSeeders) ?? toInt(item.seeders) ?? torrentSeeders
+  const snatches = toInt(item.totalSnatched) ?? toInt(item.snatches) ?? torrentSnatches
+
+  const observedArtists = [...artistMap.entries()].map(([artistId, name]) => ({ artistId, name, tags }))
+
+  return {
+    group: {
+      groupId,
+      groupName,
+      artist,
+      artistIds: [...artistMap.keys()],
+      ...groupYear !== undefined && groupYear > 0 ? { groupYear } : {},
+      releaseType,
+      tags,
+      formats: [...formats].sort(),
+      torrentCount: torrents.length,
+      seeders: Math.max(0, seeders),
+      snatches: Math.max(0, snatches),
+    },
+    observedArtists,
+  }
 }
 
 /**
@@ -626,6 +723,81 @@ export class GazelleClient {
       path: path ?? [],
       sharedTags,
       sharedCollaborators,
+    }
+  }
+
+  /**
+   * Structured server-side music discovery (`ajax.php?action=browse`) with
+   * predicate pushdown: `year` (exact or range), `taglist`, `releasetype`,
+   * `order_by` (`snatched`, `seeders`, `time`, `year`, `random`), and optional
+   * text `query`. Organically seeds observed artists and tags into SQLite.
+   */
+  async browseReleases(request: GazelleBrowseRequest, signal?: AbortSignal): Promise<GazelleBrowseResult> {
+    const sort: GazelleBrowseSort = request.sort ?? DEFAULT_BROWSE_SORT
+    const page = Math.max(1, Math.trunc(request.page ?? 1))
+    const limit = Math.min(Math.max(1, request.limit ?? DEFAULT_BROWSE_LIMIT), MAX_BROWSE_LIMIT)
+    const query = request.query?.trim() ?? ''
+    const year = request.year !== undefined && request.year.trim() !== ''
+      ? normalizeYearFilter(request.year)
+      : undefined
+    const tags = (request.tags ?? []).map(t => t.trim().toLowerCase()).filter(t => t !== '')
+
+    if (query === '' && year === undefined && tags.length === 0 && request.releaseType === undefined && request.sort === undefined) {
+      throw new GazelleError(
+        'Provide at least one filter (year, tags, releaseType, query, or sort) to browse releases',
+        'GAZELLE_INVALID_REQUEST',
+      )
+    }
+
+    const params = new URLSearchParams({
+      action: 'browse',
+      group_results: '1',
+      'filter_cat[1]': '1',
+      order_by: sort,
+      order_way: 'desc',
+      page: String(page),
+    })
+    if (query !== '') params.set('searchstr', query)
+    if (year !== undefined) params.set('year', year)
+    if (request.releaseType !== undefined) {
+      params.set('releasetype', String(RELEASE_TYPE_IDS[request.releaseType]))
+    }
+    if (tags.length > 0) {
+      params.set('taglist', tags.join(','))
+      params.set('tags_type', '1')
+    }
+
+    const response = await this.ajaxGet(params, signal)
+    if (response === null || typeof response !== 'object' || Array.isArray(response)) {
+      throw new GazelleError('Gazelle returned an invalid browse response', 'GAZELLE_BAD_RESPONSE')
+    }
+    const wire = response as GazelleWireBrowseResponse
+    const results: GazelleBrowseGroup[] = []
+    const observed: Array<{ artistId: number; name: string; tags: string[] }> = []
+
+    for (const item of wire.results ?? []) {
+      const mapped = mapBrowseItem(item)
+      if (mapped === undefined) continue
+      results.push(mapped.group)
+      observed.push(...mapped.observedArtists)
+    }
+
+    // Quietly enrich SQLite artist/tag index from browse observations.
+    if (observed.length > 0) {
+      this.store.observeBrowseArtists(observed)
+    }
+
+    return {
+      currentPage: toNonNegInt(wire.currentPage, page) || page,
+      pages: toNonNegInt(wire.pages, results.length > 0 ? page : 0),
+      results: results.slice(0, limit),
+      filters: {
+        ...query !== '' ? { query } : {},
+        ...year !== undefined ? { year } : {},
+        ...request.releaseType !== undefined ? { releaseType: request.releaseType } : {},
+        tags,
+        sort,
+      },
     }
   }
 

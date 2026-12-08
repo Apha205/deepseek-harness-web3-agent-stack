@@ -27,8 +27,29 @@ export const GAZELLE_ROLE_NAMES = [
 export type GazelleRoleName = (typeof GAZELLE_ROLE_NAMES)[number]
 
 /** Progressive-disclosure views exposed by the single `gazelle_music` tool. */
-export const GAZELLE_VIEWS = ['summary', 'discography', 'graph'] as const
+export const GAZELLE_VIEWS = ['summary', 'discography', 'graph', 'browse'] as const
 export type GazelleView = (typeof GAZELLE_VIEWS)[number]
+
+/** Server-side sort orders supported by Gazelle `action=browse`. */
+export const GAZELLE_BROWSE_SORTS = ['snatched', 'seeders', 'time', 'year', 'random'] as const
+export type GazelleBrowseSort = (typeof GAZELLE_BROWSE_SORTS)[number]
+
+/** Human-readable release types mapped to Gazelle numeric `releasetype` IDs. */
+export const GAZELLE_RELEASE_TYPE_FILTERS = [
+  'album',
+  'soundtrack',
+  'ep',
+  'anthology',
+  'compilation',
+  'single',
+  'live',
+  'remix',
+  'bootleg',
+  'mixtape',
+  'demo',
+  'dj_mix',
+] as const
+export type GazelleReleaseTypeFilter = (typeof GAZELLE_RELEASE_TYPE_FILTERS)[number]
 
 /** Classified error codes returned by {@link GazelleError}. */
 export type GazelleErrorCode =
@@ -119,6 +140,38 @@ export interface GazelleWireArtist {
   similarArtists?: GazelleWireSimilarItem[] | null
   statistics?: GazelleWireArtistStats | null
   torrentgroup?: GazelleWireReleaseGroup[] | null
+}
+
+export interface GazelleWireBrowseTorrent {
+  torrentId?: number | string
+  format?: string
+  encoding?: string
+  media?: string
+  seeders?: number | string
+  leechers?: number | string
+  snatches?: number | string
+  artists?: GazelleWireRoleArtist[] | null
+}
+
+export interface GazelleWireBrowseItem {
+  groupId?: number | string
+  groupName?: string
+  artist?: string
+  groupYear?: number | string | null
+  releaseType?: string | number
+  tags?: string[] | null
+  totalSnatched?: number | string
+  totalSeeders?: number | string
+  totalLeechers?: number | string
+  snatches?: number | string
+  seeders?: number | string
+  torrents?: GazelleWireBrowseTorrent[] | null
+}
+
+export interface GazelleWireBrowseResponse {
+  currentPage?: number | string
+  pages?: number | string
+  results?: GazelleWireBrowseItem[] | null
 }
 
 // ── Normalized domain types ────────────────────────────────────────────────
@@ -285,6 +338,44 @@ export interface GazelleGraphRequest {
   tags?: string[]
   limit?: number
   maxNewFetches?: number
+}
+
+export interface GazelleBrowseGroup {
+  groupId: number
+  groupName: string
+  artist: string
+  artistIds: number[]
+  groupYear?: number
+  releaseType: string
+  tags: string[]
+  formats: string[]
+  torrentCount: number
+  seeders: number
+  snatches: number
+}
+
+export interface GazelleBrowseResult {
+  currentPage: number
+  pages: number
+  results: GazelleBrowseGroup[]
+  filters: {
+    query?: string
+    year?: string
+    releaseType?: GazelleReleaseTypeFilter
+    tags: string[]
+    sort: GazelleBrowseSort
+  }
+}
+
+export interface GazelleBrowseRequest {
+  query?: string
+  /** Exact year (`"2026"`) or range (`"1995-2000"`, `"-2000"`, `"2020-"`). */
+  year?: string
+  releaseType?: GazelleReleaseTypeFilter
+  tags?: string[]
+  sort?: GazelleBrowseSort
+  page?: number
+  limit?: number
 }
 
 export interface GazelleConnectRequest {

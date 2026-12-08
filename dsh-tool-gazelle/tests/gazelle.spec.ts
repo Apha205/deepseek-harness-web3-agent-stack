@@ -19,7 +19,9 @@ import {
   GazelleGraphStore,
   GazelleRateLimiter,
   mapArtist,
+  mapBrowseItem,
   mapSimilarArtists,
+  normalizeYearFilter,
   parseArtistSelector,
   parseRetryAfterMs,
   REDACTED,
@@ -248,6 +250,34 @@ beforeAll(async () => {
       return
     }
 
+    if (action === 'browse') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        status: 'success',
+        response: {
+          currentPage: Number(url.searchParams.get('page') ?? '1'),
+          pages: 3,
+          results: [
+            {
+              groupId: 8001,
+              groupName: 'Glass Horizon &amp; Echoes',
+              artist: 'New 2026 Artist',
+              groupYear: 2026,
+              releaseType: 'Album',
+              tags: ['ambient', 'electronic'],
+              totalSnatched: 420,
+              totalSeeders: 85,
+              torrents: [
+                { torrentId: 7001, format: 'FLAC', seeders: 60, snatches: 300, artists: [{ id: 888, name: 'New 2026 Artist' }] },
+                { torrentId: 7002, format: 'MP3', seeders: 25, snatches: 120, artists: [{ id: 888, name: 'New 2026 Artist' }] },
+              ],
+            },
+          ],
+        },
+      }))
+      return
+    }
+
     res.writeHead(400, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ status: 'failure', error: 'unknown action' }))
   })
@@ -470,6 +500,12 @@ describe('ontology mapping & persistent SQLite graph store', () => {
     expect(conn.path.length).toBe(3)
     expect(conn.path[0]!.relation).toBe('collaborator') // prefers direct collaborator edge (10 -> 20)
     expect(conn.sharedTags).toContain('idm')
+
+    // Structured browse organically seeds observed artists & tags into SQLite without overwriting full records.
+    const browse = await client.browseReleases({ year: '2026', tags: ['ambient'], releaseType: 'album', sort: 'random' })
+    expect(browse.results).toHaveLength(1)
+    expect(store.getArtistById(888)?.name).toBe('New 2026 Artist')
+    expect(store.getArtistTags(888)).toEqual(['ambient', 'electronic'])
     store.close()
   })
 
@@ -637,6 +673,36 @@ describe('single progressive-disclosure tool (Cordis / DSH integration)', () => 
     const connText = textOf(conn)
     expect(connText).toContain('Shortest path (2 hop(s))')
     expect(connText).toContain('Shared tags: ambient, electronic')
+
+    // Level 5: structured catalog browse (taglist + year + releasetype + order_by pushed to server)
+    requests = []
+    const browse = await call('gazelle_music', {
+      year: '2026',
+      tags: ['ambient', 'electronic'],
+      releaseType: 'album',
+      sort: 'snatched',
+      limit: 5,
+    })
+    expect(browse.isError).toBeFalsy()
+    const browseText = textOf(browse)
+    expect(browseText).toContain('New 2026 Artist (id:888) — Glass Horizon & Echoes [2026, Album')
+    expect(browseText).toContain('snatches: 420')
+    expect(browseText).toContain('prowlarr_search')
+
+    const browseUrl = new URL(requests[0]!.url ?? '/', 'http://127.0.0.1')
+    expect(browseUrl.searchParams.get('action')).toBe('browse')
+    expect(browseUrl.searchParams.get('year')).toBe('2026')
+    expect(browseUrl.searchParams.get('taglist')).toBe('ambient,electronic')
+    expect(browseUrl.searchParams.get('tags_type')).toBe('1')
+    expect(browseUrl.searchParams.get('releasetype')).toBe('1')
+    expect(browseUrl.searchParams.get('order_by')).toBe('snatched')
+    expect(browseUrl.searchParams.get('filter_cat[1]')).toBe('1')
+
+    // Year range validation + mapBrowseItem
+    expect(normalizeYearFilter('1995-2000')).toBe('1995-2000')
+    expect(normalizeYearFilter('2020-')).toBe('2020-')
+    expect(() => normalizeYearFilter('last year')).toThrow(GazelleError)
+    expect(mapBrowseItem({ groupId: 1, groupName: 'X' })?.group.groupName).toBe('X')
 
     // Validation & unconfigured error handling
     const bad = await call('gazelle_music', {})

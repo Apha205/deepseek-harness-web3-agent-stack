@@ -320,6 +320,42 @@ export class GazelleGraphStore {
     }
   }
 
+  /**
+   * Organically seed stub artist nodes and tag observations discovered via
+   * `action=browse`, without overwriting full artist records or freshness
+   * timestamps.
+   */
+  observeBrowseArtists(entries: ReadonlyArray<{ artistId: number; name: string; tags: readonly string[] }>): void {
+    if (entries.length === 0) return
+    this.db.exec('BEGIN')
+    try {
+      const upsertStub = this.db.prepare(`
+        INSERT INTO artists (artist_id, name, name_lower)
+        VALUES (?, ?, ?)
+        ON CONFLICT(artist_id) DO UPDATE SET
+          name = CASE WHEN artists.artist_fetched_at IS NULL THEN excluded.name ELSE artists.name END,
+          name_lower = CASE WHEN artists.artist_fetched_at IS NULL THEN excluded.name_lower ELSE artists.name_lower END
+      `)
+      const upsertTag = this.db.prepare(`
+        INSERT INTO artist_tags (artist_id, tag, count)
+        VALUES (?, ?, 1)
+        ON CONFLICT(artist_id, tag) DO NOTHING
+      `)
+      for (const entry of entries) {
+        if (entry.artistId <= 0 || entry.name.trim() === '') continue
+        upsertStub.run(entry.artistId, entry.name, entry.name.toLowerCase())
+        for (const tag of entry.tags) {
+          const norm = normalizeTag(tag)
+          if (norm !== '') upsertTag.run(entry.artistId, norm)
+        }
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   /** Persist a `similar_artists` neighborhood and mark `similar_fetched_at`. */
   saveSimilarArtists(artistId: number, similar: readonly GazelleSimilarArtist[], artistName?: string): void {
     const ts = this.now()
