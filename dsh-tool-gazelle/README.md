@@ -39,7 +39,7 @@ Every field is optional and falls back to environment variables:
 | `apiKey` | `GAZELLE_API_KEY` | `""` | Sent via `Authorization` header only; never logged or returned |
 | `authScheme` | `GAZELLE_AUTH_SCHEME` | `'token'` | `'token'` (`Authorization: token <key>`) or `'raw'` (`Authorization: <key>`) |
 | `graphDbPath` | `GAZELLE_GRAPH_DB_PATH` | `""` (`:memory:`) | Persistent SQLite graph DB (`/data/gazelle/graph.db` in Docker) |
-| `graphTtlMs` | — | `604800000` (7d) | Freshness TTL before nodes are lazily re-fetched |
+| `graphTtlMs` | — | `31536000000` (365d) | Freshness TTL before nodes are lazily re-fetched |
 | `prowlarrDbPath` | `PROWLARR_DB_PATH` | `""` | Optional read-only fallback to a co-located Prowlarr `prowlarr.db` |
 | `prowlarrIndexerName` | `GAZELLE_PROWLARR_INDEXER` | `""` | Indexer name or implementation to match in `prowlarr.db` |
 | `rateLimitRequests` | — | `5` | Max outbound API requests per sliding window |

@@ -25,8 +25,8 @@ import type {
   GazelleTagCount,
 } from './types.ts'
 
-/** Default freshness window for cached graph nodes (7 days). */
-export const DEFAULT_GRAPH_TTL_MS = 7 * 24 * 60 * 60_000
+/** Default freshness window for cached graph nodes (365 days). */
+export const DEFAULT_GRAPH_TTL_MS = 365 * 24 * 60 * 60_000
 
 export interface StoredArtistRecord {
   artistId: number
@@ -59,7 +59,7 @@ export interface GraphCollabEdge {
 export interface GraphStoreOptions {
   /** Path to SQLite file (e.g. `/data/gazelle/graph.db`), or `':memory:'`. */
   dbPath?: string
-  /** Freshness window in milliseconds before a node is lazily re-fetched (default 7 days). */
+  /** Freshness window in milliseconds before a node is lazily re-fetched (default 365 days). */
   ttlMs?: number
   /** Injectable clock for deterministic tests. */
   now?: () => number

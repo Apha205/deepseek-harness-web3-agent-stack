@@ -112,7 +112,7 @@ export interface Config {
   prowlarrIndexerName?: string
   /** Path to the persistent SQLite music graph DB (falls back to `$GAZELLE_GRAPH_DB_PATH`, else in-memory). */
   graphDbPath?: string
-  /** Freshness TTL in ms for stored graph nodes (default 7 days). */
+  /** Freshness TTL in ms for stored graph nodes (default 365 days). */
   graphTtlMs?: number
   /** Max outbound API requests per sliding window (default 5). */
   rateLimitRequests?: number

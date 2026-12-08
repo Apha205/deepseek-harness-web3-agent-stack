@@ -168,7 +168,7 @@ export interface GazelleClientOptions {
   prowlarrIndexerName?: string
   /** Path to persistent SQLite music graph DB (empty = in-memory `:memory:`). */
   graphDbPath?: string
-  /** Freshness window in ms before a stored node is lazily re-fetched (default 7 days). */
+  /** Freshness window in ms before a stored node is lazily re-fetched (default 365 days). */
   graphTtlMs?: number
   /** Max outbound requests per sliding window (default 5). */
   rateLimitRequests?: number
