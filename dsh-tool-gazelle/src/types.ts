@@ -1,5 +1,6 @@
 /**
- * Normalized and wire types for the Gazelle JSON API (`ajax.php`).
+ * Normalized and wire types for the Gazelle JSON API (`ajax.php`) and the
+ * transparent persistent music graph store.
  *
  * All identifiers, errors, and structures are tracker-agnostic and follow the
  * standard Gazelle JSON schema (`action=artist`, `action=similar_artists`).
@@ -24,6 +25,10 @@ export const GAZELLE_ROLE_NAMES = [
   'arranger',
 ] as const
 export type GazelleRoleName = (typeof GAZELLE_ROLE_NAMES)[number]
+
+/** Progressive-disclosure views exposed by the single `gazelle_music` tool. */
+export const GAZELLE_VIEWS = ['summary', 'discography', 'graph'] as const
+export type GazelleView = (typeof GAZELLE_VIEWS)[number]
 
 /** Classified error codes returned by {@link GazelleError}. */
 export type GazelleErrorCode =
@@ -181,7 +186,7 @@ export interface GazelleArtist {
   releasesTruncated: boolean
 }
 
-// ── Ego-network & 2-hop graph types ────────────────────────────────────────
+// ── Graph, discovery, and path types ───────────────────────────────────────
 
 export interface GazelleGraphNode {
   artistId: number
@@ -209,40 +214,62 @@ export interface GazelleGraphCluster {
   internalEdges: number
 }
 
-export interface GazelleTwoHopBridge {
+export interface GazelleDiscoveryCandidate {
   artistId: number
   name: string
-  seedToBridgeScore: number
-  bridgeToCandidateScore: number
-}
-
-export interface GazelleTwoHopCandidate {
-  artistId: number
-  name: string
+  /** Shortest hop distance from the nearest seed (`1` for multi-seed shared neighbors, `2..depth` for deeper picks). */
+  minHops: number
+  /** Number of seeds that reach this candidate (always `1` for single-seed exploration). */
+  seedCoverage: number
+  /** Number of distinct bridge paths leading into this candidate. */
   bridgeCount: number
-  /** Sum of geometric means `round(sqrt(seedToBridge * bridgeToCandidate))` across bridges. */
-  combinedScore: number
-  bridges: GazelleTwoHopBridge[]
+  /** Aggregate weighted relevance score. */
+  score: number
+  /** Known genre tags on this candidate (when previously observed). */
+  tags: string[]
+  /** Human-readable bridge trail explaining how this candidate connects to the seed(s). */
+  via: string[]
 }
 
-export interface GazelleArtistGraph {
-  seed: { artistId: number; name: string }
-  nodes: GazelleGraphNode[]
-  edges: GazelleGraphEdge[]
-  /** Connected components of the 1-hop neighbor subgraph (seed removed). */
+export interface GazelleGraphResult {
+  seeds: Array<{ artistId: number; name: string }>
+  depth: number
+  tagFilter: string[]
+  /** Populated for single-seed ego-networks: connected components of 1-hop neighbors. */
   clusters: GazelleGraphCluster[]
-  /** Artists 2 hops away, ranked by multi-bridge convergence and weighted score. */
-  twoHopCandidates: GazelleTwoHopCandidate[]
-  meta: {
-    neighborsRequested: number
-    neighborsExpanded: number
-    failedNeighbors: number
-    apiCallsUsed: number
-    cacheHits: number
-  }
+  /** Ranked discovery recommendations (2..depth hops for single seed; bridging candidates for multi-seed). */
+  recommendations: GazelleDiscoveryCandidate[]
+  /** Total neighbor↔neighbor edges observed in the 1-hop ego-network (single-seed). */
+  neighborEdgesCount: number
 }
 
-// ── Request types ──────────────────────────────────────────────────────────
+export interface GazellePathStep {
+  fromId: number
+  fromName: string
+  toId: number
+  toName: string
+  relation: 'similar' | 'collaborator'
+  score?: number
+  roles?: GazelleRoleName[]
+  sampleGroups?: string[]
+}
+
+export interface GazelleConnectionResult {
+  from: { artistId: number; name: string }
+  to: { artistId: number; name: string }
+  connected: boolean
+  hops?: number
+  path: GazellePathStep[]
+  sharedTags: string[]
+  sharedCollaborators: string[]
+}
+
+// ── Unified selector & request types ───────────────────────────────────────
+
+/** Either an artist name or an explicit numeric ID (`id:123` when passed as a string). */
+export type GazelleArtistSelector =
+  | { artistId: number }
+  | { artistName: string }
 
 export interface GazelleArtistRequest {
   artistId?: number
@@ -252,16 +279,17 @@ export interface GazelleArtistRequest {
   collaboratorLimit?: number
 }
 
-export interface GazelleSimilarRequest {
-  artistId?: number
-  artistName?: string
+export interface GazelleGraphRequest {
+  seeds: GazelleArtistSelector[]
+  depth?: number
+  tags?: string[]
   limit?: number
+  maxNewFetches?: number
 }
 
-export interface GazelleGraphRequest {
-  artistId?: number
-  artistName?: string
-  neighbors?: number
-  includeTwoHop?: boolean
-  twoHopLimit?: number
+export interface GazelleConnectRequest {
+  from: GazelleArtistSelector
+  to: GazelleArtistSelector
+  maxDepth?: number
+  maxNewFetches?: number
 }

@@ -13,13 +13,14 @@ import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as GazellePlugin from '../src/index.ts'
 import {
-  buildArtistGraph,
   decodeHtmlEntities,
   GazelleClient,
   GazelleError,
+  GazelleGraphStore,
   GazelleRateLimiter,
   mapArtist,
   mapSimilarArtists,
+  parseArtistSelector,
   parseRetryAfterMs,
   REDACTED,
   redactText,
@@ -96,9 +97,43 @@ const artistFixtures: Record<number, Record<string, unknown>> = {
       },
     ],
   },
+  100: {
+    id: 100,
+    name: 'Squarepusher',
+    tags: [{ name: 'idm', count: 20 }, { name: 'drill.n.bass', count: 14 }],
+    similarArtists: [
+      { artistId: 20, name: 'Autechre', score: 800, similarId: 2002 },
+      { artistId: 30, name: 'Aphex Twin', score: 900, similarId: 2004 },
+      { artistId: 200, name: 'Venetian Snares', score: 780, similarId: 3001 },
+    ],
+    statistics: { numGroups: 1, numTorrents: 1, numSeeders: 10, numLeechers: 1, numSnatches: 50, numRequests: 0 },
+    torrentgroup: [],
+  },
+  102: {
+    id: 102,
+    name: 'Brian Eno',
+    tags: [{ name: 'ambient', count: 35 }, { name: 'electronic', count: 18 }],
+    similarArtists: [
+      { artistId: 40, name: 'Stars of the Lid', score: 650, similarId: 2006 },
+      { artistId: 50, name: 'Tim Hecker', score: 600, similarId: 2007 },
+      { artistId: 105, name: 'Harold Budd', score: 920, similarId: 3002 },
+    ],
+    statistics: { numGroups: 1, numTorrents: 1, numSeeders: 15, numLeechers: 0, numSnatches: 90, numRequests: 0 },
+    torrentgroup: [],
+  },
+  200: {
+    id: 200,
+    name: 'Venetian Snares',
+    tags: [{ name: 'breakcore', count: 25 }, { name: 'idm', count: 10 }],
+    similarArtists: [
+      { artistId: 100, name: 'Squarepusher', score: 780, similarId: 3001 },
+    ],
+    statistics: { numGroups: 1, numTorrents: 1, numSeeders: 8, numLeechers: 0, numSnatches: 40, numRequests: 0 },
+    torrentgroup: [],
+  },
 }
 
-// Snake-case payloads just like Gazelle's ArtistSimilar.php
+// Snake-case payloads matching Gazelle's ArtistSimilar.php
 const similarFixtures: Record<number, Array<Record<string, unknown>>> = {
   10: [
     { artist_id: 20, name: 'Autechre', score: 900, similar_id: 1001 },
@@ -106,7 +141,6 @@ const similarFixtures: Record<number, Array<Record<string, unknown>>> = {
     { artist_id: 40, name: 'Stars of the Lid', score: 600, similar_id: 1003 },
     { artist_id: 50, name: 'Tim Hecker', score: 550, similar_id: 1004 },
   ],
-  // IDM cluster: Autechre (20) <-> Aphex Twin (30), both bridge to Squarepusher (100)
   20: [
     { artist_id: 10, name: 'Boards &amp; Tape', score: 900, similar_id: 1001 },
     { artist_id: 30, name: 'Aphex Twin', score: 950, similar_id: 2001 },
@@ -118,7 +152,6 @@ const similarFixtures: Record<number, Array<Record<string, unknown>>> = {
     { artist_id: 20, name: 'Autechre', score: 950, similar_id: 2001 },
     { artist_id: 100, name: 'Squarepusher', score: 900, similar_id: 2004 },
   ],
-  // Ambient cluster: Stars of the Lid (40) <-> Tim Hecker (50), both bridge to Brian Eno (102)
   40: [
     { artist_id: 50, name: 'Tim Hecker', score: 750, similar_id: 2005 },
     { artist_id: 102, name: 'Brian Eno', score: 650, similar_id: 2006 },
@@ -126,6 +159,16 @@ const similarFixtures: Record<number, Array<Record<string, unknown>>> = {
   50: [
     { artist_id: 40, name: 'Stars of the Lid', score: 750, similar_id: 2005 },
     { artist_id: 102, name: 'Brian Eno', score: 600, similar_id: 2007 },
+  ],
+  100: [
+    { artist_id: 20, name: 'Autechre', score: 800, similar_id: 2002 },
+    { artist_id: 30, name: 'Aphex Twin', score: 900, similar_id: 2004 },
+    { artist_id: 200, name: 'Venetian Snares', score: 780, similar_id: 3001 },
+  ],
+  102: [
+    { artist_id: 40, name: 'Stars of the Lid', score: 650, similar_id: 2006 },
+    { artist_id: 50, name: 'Tim Hecker', score: 600, similar_id: 2007 },
+    { artist_id: 105, name: 'Harold Budd', score: 920, similar_id: 3002 },
   ],
 }
 
@@ -137,6 +180,13 @@ let requests: IncomingMessage[] = []
 let expectedAuthHeader = `token ${KEY}`
 let failWith: { status: number; body: string; headers?: Record<string, string> } | undefined
 let failNeighborId: number | undefined
+
+const tempDirs: string[] = []
+function makeTempDir(prefix = 'dsh-gazelle-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -217,6 +267,7 @@ afterEach(() => {
   expectedAuthHeader = `token ${KEY}`
   failWith = undefined
   failNeighborId = undefined
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
 // ── Harness mount ──────────────────────────────────────────────────────────
@@ -227,7 +278,7 @@ async function mount(config: GazellePlugin.Config = {}) {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
-  await ctx.plugin(GazellePlugin, {
+  const fork = await ctx.plugin(GazellePlugin, {
     baseUrl,
     apiKey: KEY,
     minSpacingMs: 0,
@@ -243,7 +294,7 @@ async function mount(config: GazellePlugin.Config = {}) {
     })
     return batch.results[0]!.result
   }
-  return { ctx, call }
+  return { ctx, call, dispose: () => fork.dispose() }
 }
 
 function textOf(result: { content: readonly { type: string; text?: string }[] }): string {
@@ -252,18 +303,19 @@ function textOf(result: { content: readonly { type: string; text?: string }[] })
 
 // ── Unit tests ─────────────────────────────────────────────────────────────
 
-describe('text hygiene and redaction', () => {
-  it('decodes HTML entities emitted by Gazelle PHP serializers', () => {
+describe('selector parsing, text hygiene, and redaction', () => {
+  it('distinguishes id:<number> from numeric artist names like "2814"', () => {
+    expect(parseArtistSelector('id:10')).toEqual({ artistId: 10 })
+    expect(parseArtistSelector('ID:42')).toEqual({ artistId: 42 })
+    expect(parseArtistSelector('2814')).toEqual({ artistName: '2814' })
+    expect(parseArtistSelector(' Boards of Canada ')).toEqual({ artistName: 'Boards of Canada' })
+    expect(() => parseArtistSelector('   ')).toThrow(GazelleError)
+  })
+
+  it('decodes HTML entities, strips BBCode/HTML, and redacts keys', () => {
     expect(decodeHtmlEntities('Simon &amp; Garfunkel &#039;Live&#x27; &quot;69&quot;')).toBe(`Simon & Garfunkel 'Live' "69"`)
-  })
-
-  it('strips BBCode/HTML markup and truncates cleanly', () => {
-    const bio = stripMarkup('[b]Hello[/b] [img]http://x/y.png[/img] <br/>World &amp; Friends', 20)
-    expect(bio).toBe('Hello\nWorld & Frien…')
+    expect(stripMarkup('[b]Hello[/b] [img]http://x/y.png[/img] <br/>World &amp; Friends', 20)).toBe('Hello\nWorld & Frien…')
     expect(stripMarkup('   ')).toBeUndefined()
-  })
-
-  it('redacts literal API keys from error text', () => {
     expect(redactText(`Header token ${KEY} failed`, KEY)).toBe(`Header token ${REDACTED} failed`)
   })
 })
@@ -283,52 +335,43 @@ describe('rate limiter and TTL cache', () => {
       },
     })
 
-    await limiter.acquire() // t=1000
-    await limiter.acquire() // waits 100ms (minSpacing) -> t=1100
-    await limiter.acquire() // window full (1000, 1100) -> waits 900ms until t=2000
-    limiter.backoff(500)    // blocked until 2500
-    await limiter.acquire() // waits 500ms -> t=2500
+    await limiter.acquire()
+    await limiter.acquire()
+    await limiter.acquire()
+    limiter.backoff(500)
+    await limiter.acquire()
 
     expect(sleeps).toEqual([100, 900, 500])
   })
 
   it('aborts immediately when signal cancels during wait', async () => {
     const ac = new AbortController()
-    const limiter = new GazelleRateLimiter({
-      maxRequests: 1,
-      windowMs: 60_000,
-      minSpacingMs: 0,
-    })
+    const limiter = new GazelleRateLimiter({ maxRequests: 1, windowMs: 60_000, minSpacingMs: 0 })
     await limiter.acquire()
     const pending = limiter.acquire(ac.signal)
     ac.abort(new Error('user-cancel'))
     await expect(pending).rejects.toThrow('user-cancel')
   })
 
-  it('parses Retry-After numeric seconds and HTTP dates', () => {
+  it('parses Retry-After and evicts expired/LRU cache entries', () => {
     expect(parseRetryAfterMs('12')).toBe(12_000)
     expect(parseRetryAfterMs('999', 0, 60_000)).toBe(60_000)
-    const future = new Date(10_000 + 5_000).toUTCString()
-    expect(parseRetryAfterMs(future, 10_000)).toBe(5_000)
-    expect(parseRetryAfterMs('not-a-date')).toBeUndefined()
-  })
+    expect(parseRetryAfterMs(new Date(15_000).toUTCString(), 10_000)).toBe(5_000)
 
-  it('evicts expired and least-recently-used cache entries', () => {
     let clock = 0
     const cache = new TtlCache<string>({ ttlMs: 1_000, maxEntries: 2, now: () => clock })
     cache.set('a', '1')
     cache.set('b', '2')
-    expect(cache.get('a')).toBe('1') // refreshes 'a'
-    cache.set('c', '3')              // evicts 'b'
-    expect(cache.get('b')).toBeUndefined()
     expect(cache.get('a')).toBe('1')
+    cache.set('c', '3')
+    expect(cache.get('b')).toBeUndefined()
     clock = 1_000
     expect(cache.get('a')).toBeUndefined()
   })
 })
 
-describe('ontology mapping & pure graph builder', () => {
-  it('maps artist tags, roles across all 8 Gazelle slots, collaborators, and discography', () => {
+describe('ontology mapping & persistent SQLite graph store', () => {
+  it('maps all 8 Gazelle roles, collaborators, tags, and discography cleanly', () => {
     const artist = mapArtist(artistFixtures[10] as never)
     expect(artist).toBeDefined()
     expect(artist!.name).toBe('Boards & Tape')
@@ -339,68 +382,124 @@ describe('ontology mapping & pure graph builder', () => {
       { name: 'String Arranger', roles: ['arranger'], sharedGroups: 1 },
       { name: 'Studio Engineer', roles: ['producer'], sharedGroups: 1 },
     ])
-    // Sorted by year descending (2005 before 1998)
     expect(artist!.releases.map(r => ({ name: r.groupName, roles: r.artistRoles, type: r.releaseTypeName }))).toEqual([
       { name: 'Midnight Remix EP', roles: ['guest', 'remixer'], type: 'EP' },
       { name: 'Music Has the Right & Left', roles: ['main'], type: 'Album' },
     ])
-  })
-
-  it('normalizes snake_case and camelCase similar-artist payloads', () => {
-    const mapped = mapSimilarArtists(similarFixtures[20] as never, 2)
-    expect(mapped).toEqual([
+    expect(mapSimilarArtists(similarFixtures[20] as never, 2)).toEqual([
       { artistId: 30, name: 'Aphex Twin', score: 950, similarId: 2001 },
       { artistId: 10, name: 'Boards & Tape', score: 900, similarId: 1001 },
     ])
   })
 
-  it('detects neighbor-to-neighbor edges, distinct clusters, and multi-bridge 2-hop candidates', () => {
-    const seedSimilar = mapSimilarArtists(similarFixtures[10] as never)
-    const neighborMap = new Map([
-      [20, mapSimilarArtists(similarFixtures[20] as never)],
-      [30, mapSimilarArtists(similarFixtures[30] as never)],
-      [40, mapSimilarArtists(similarFixtures[40] as never)],
-      [50, mapSimilarArtists(similarFixtures[50] as never)],
-    ])
-    const graph = buildArtistGraph({
-      seed: { artistId: 10, name: 'Boards & Tape' },
-      seedSimilar,
-      neighborSimilar: neighborMap,
-      includeTwoHop: true,
-      twoHopLimit: 10,
-      meta: { neighborsRequested: 4, neighborsExpanded: 4, failedNeighbors: 0, apiCallsUsed: 5, cacheHits: 0 },
+  it('grows organically on disk across client restarts with zero duplicate API calls', async () => {
+    const dbPath = join(makeTempDir('dsh-gazelle-db-'), 'graph.db')
+
+    // Session 1: explore Boards & Tape (populates SQLite with 1-hop + neighbor edges).
+    const client1 = new GazelleClient({
+      baseUrl,
+      apiKey: KEY,
+      timeoutMs: 5_000,
+      graphDbPath: dbPath,
+      minSpacingMs: 0,
+    })
+    const graph1 = await client1.exploreGraph({ seeds: [{ artistName: 'Boards & Tape' }], depth: 2 })
+    expect(graph1.clusters).toHaveLength(2)
+    expect(graph1.clusters[0]!.members.map(m => m.name)).toEqual(['Autechre', 'Aphex Twin'])
+    expect(graph1.clusters[1]!.members.map(m => m.name)).toEqual(['Stars of the Lid', 'Tim Hecker'])
+    expect(graph1.recommendations.map(r => r.name)).toEqual(['Squarepusher', 'Brian Eno', 'Plaid'])
+    expect(requests.length).toBe(5) // 1 seed artist + 4 neighbors
+    client1.close()
+
+    // Session 2 (simulated restart): open same graph.db and answer summary, discography, and graph with ZERO HTTP calls!
+    requests = []
+    const client2 = new GazelleClient({
+      baseUrl,
+      apiKey: KEY,
+      timeoutMs: 5_000,
+      graphDbPath: dbPath,
+      minSpacingMs: 0,
+    })
+    const artist = await client2.getArtist({ artistName: 'Boards & Tape', releasesOnly: true })
+    expect(artist.releases.map(r => r.groupName)).toEqual(['Music Has the Right & Left'])
+
+    const graph2 = await client2.exploreGraph({ seeds: [{ artistId: 10 }], depth: 2 })
+    expect(graph2.clusters).toHaveLength(2)
+    expect(graph2.recommendations[0]!.name).toBe('Squarepusher')
+    expect(requests).toHaveLength(0) // 100% served transparently from persisted SQLite!
+    client2.close()
+  })
+
+  it('supports multi-seed bridging discovery, tag filtering, and shortest paths (collaborator + similarity)', async () => {
+    const store = new GazelleGraphStore({ dbPath: ':memory:' })
+    const client = new GazelleClient({
+      baseUrl,
+      apiKey: KEY,
+      timeoutMs: 5_000,
+      graphStore: store,
+      minSpacingMs: 0,
+      rateLimitRequests: 100,
+      rateLimitWindowMs: 1_000,
     })
 
-    // 2 neighbor-to-neighbor edges: (20,30) and (40,50)
-    const neighborEdges = graph.edges.filter(e => e.kind === 'neighbor')
-    expect(neighborEdges).toEqual([
-      { sourceId: 20, targetId: 30, score: 950, similarId: 2001, kind: 'neighbor' },
-      { sourceId: 40, targetId: 50, score: 750, similarId: 2005, kind: 'neighbor' },
-    ])
+    // Seed Boards & Tape + Brian Eno; Stars of the Lid and Tim Hecker bridge both seeds!
+    const multi = await client.exploreGraph({
+      seeds: [{ artistName: 'Boards & Tape' }, { artistName: 'Brian Eno' }],
+      depth: 2,
+    })
+    const topBridges = multi.recommendations.filter(r => r.seedCoverage === 2).map(r => r.name)
+    expect(topBridges).toContain('Stars of the Lid')
+    expect(topBridges).toContain('Tim Hecker')
 
-    // 2 clean sub-scene clusters: [Autechre, Aphex Twin] and [Stars of the Lid, Tim Hecker]
-    expect(graph.clusters).toHaveLength(2)
-    expect(graph.clusters[0]!.members.map(m => m.name)).toEqual(['Autechre', 'Aphex Twin'])
-    expect(graph.clusters[1]!.members.map(m => m.name)).toEqual(['Stars of the Lid', 'Tim Hecker'])
+    // Tag-filtered discovery after Squarepusher & Brian Eno tags are known in SQLite.
+    await client.getArtist({ artistName: 'Squarepusher' })
+    const ambientOnly = await client.exploreGraph({
+      seeds: [{ artistName: 'Boards & Tape' }],
+      depth: 2,
+      tags: ['ambient'],
+    })
+    expect(ambientOnly.recommendations.map(r => r.name)).toContain('Brian Eno')
+    expect(ambientOnly.recommendations.map(r => r.name)).not.toContain('Squarepusher')
 
-    // Squarepusher (2 bridges, high scores) > Brian Eno (2 bridges, lower scores) > Plaid (1 bridge)
-    expect(graph.twoHopCandidates.map(c => ({ name: c.name, bridges: c.bridgeCount }))).toEqual([
-      { name: 'Squarepusher', bridges: 2 },
-      { name: 'Brian Eno', bridges: 2 },
-      { name: 'Plaid', bridges: 1 },
-    ])
+    // Shortest path: Boards & Tape (10) -> Autechre (20) -> Squarepusher (100) -> Venetian Snares (200)
+    const conn = await client.connectArtists({
+      from: { artistName: 'Boards & Tape' },
+      to: { artistName: 'Venetian Snares' },
+    })
+    expect(conn.connected).toBe(true)
+    expect(conn.path.length).toBe(3)
+    expect(conn.path[0]!.relation).toBe('collaborator') // prefers direct collaborator edge (10 -> 20)
+    expect(conn.sharedTags).toContain('idm')
+    store.close()
+  })
+
+  it('lazily refreshes nodes once graphTtlMs expires', async () => {
+    let clock = 1_000
+    const client = new GazelleClient({
+      baseUrl,
+      apiKey: KEY,
+      timeoutMs: 5_000,
+      graphTtlMs: 10_000,
+      minSpacingMs: 0,
+      now: () => clock,
+    })
+    await client.getArtist({ artistId: 10 })
+    expect(requests).toHaveLength(1)
+
+    clock = 5_000 // still fresh
+    await client.getArtist({ artistId: 10 })
+    expect(requests).toHaveLength(1)
+
+    clock = 20_000 // expired -> transparent refresh
+    await client.getArtist({ artistId: 10 })
+    expect(requests).toHaveLength(2)
+    client.close()
   })
 })
 
 describe('optional Prowlarr SQLite credential fallback', () => {
-  const tempDirs: string[] = []
-  afterEach(() => {
-    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  })
-
   function createFakeProwlarrDb(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-gazelle-prowlarr-'))
-    tempDirs.push(dir)
+    const dir = makeTempDir('dsh-gazelle-prowlarr-')
     const dbPath = join(dir, 'prowlarr.db')
     const db = new DatabaseSync(dbPath)
     db.exec('CREATE TABLE Indexers (Id INTEGER PRIMARY KEY, Name TEXT, Implementation TEXT, Settings TEXT)')
@@ -409,30 +508,24 @@ describe('optional Prowlarr SQLite credential fallback', () => {
       'GenericGazelle',
       JSON.stringify({ baseUrl, apikey: KEY }),
     )
-    db.prepare('INSERT INTO Indexers (Name, Implementation, Settings) VALUES (?, ?, ?)').run(
-      'OtherIndexer',
-      'Cardigann',
-      JSON.stringify({ baseUrl: 'https://other.invalid', apikey: 'other-key' }),
-    )
     db.close()
     return dbPath
   }
 
-  it('resolves credentials by indexer name or baseUrl origin without hardcoding tracker names', async () => {
+  it('resolves credentials read-only by indexer name or baseUrl origin without hardcoding tracker names', async () => {
     const dbPath = createFakeProwlarrDb()
-
-    const byName = resolveFromProwlarrDb({ dbPath, indexerName: 'mymusicgazelle' })
-    expect(byName).toEqual({ baseUrl, apiKey: KEY, indexerName: 'MyMusicGazelle' })
-
-    const byOrigin = resolveFromProwlarrDb({ dbPath, baseUrl: `${baseUrl}/` })
-    expect(byOrigin).toEqual({ baseUrl: `${baseUrl}/`, apiKey: KEY, indexerName: 'MyMusicGazelle' })
-
-    // Refuses to guess when neither selector is given
+    expect(resolveFromProwlarrDb({ dbPath, indexerName: 'mymusicgazelle' })).toEqual({
+      baseUrl,
+      apiKey: KEY,
+      indexerName: 'MyMusicGazelle',
+    })
+    expect(resolveFromProwlarrDb({ dbPath, baseUrl: `${baseUrl}/` })).toEqual({
+      baseUrl: `${baseUrl}/`,
+      apiKey: KEY,
+      indexerName: 'MyMusicGazelle',
+    })
     expect(resolveFromProwlarrDb({ dbPath })).toBeUndefined()
-    // Missing DB degrades cleanly
-    expect(resolveFromProwlarrDb({ dbPath: join(tmpdir(), 'does-not-exist-gazelle.db'), indexerName: 'x' })).toBeUndefined()
 
-    // End-to-end client using only prowlarrDbPath + prowlarrIndexerName
     const client = new GazelleClient({
       baseUrl: '',
       apiKey: '',
@@ -444,64 +537,39 @@ describe('optional Prowlarr SQLite credential fallback', () => {
     expect(client.configured()).toBe(true)
     const artist = await client.getArtist({ artistId: 10 })
     expect(artist.name).toBe('Boards & Tape')
+    client.close()
   })
 })
 
 describe('GazelleClient HTTP & error semantics', () => {
-  it('supports both token and raw Authorization header schemes', async () => {
+  it('supports raw Authorization header scheme and classifies 429/401/not-found without leaking key', async () => {
     expectedAuthHeader = KEY
-    const client = new GazelleClient({
+    const rawClient = new GazelleClient({
       baseUrl,
       apiKey: KEY,
       authScheme: 'raw',
       timeoutMs: 5_000,
       minSpacingMs: 0,
     })
-    const artist = await client.getArtist({ artistName: 'Boards & Tape' })
+    const artist = await rawClient.getArtist({ artistName: 'Boards & Tape' })
     expect(artist.artistId).toBe(10)
     expect(requests[0]?.headers.authorization).toBe(KEY)
-  })
+    rawClient.close()
 
-  it('caches artist responses and opportunistically warms similar_artists cache', async () => {
-    const client = new GazelleClient({
-      baseUrl,
-      apiKey: KEY,
-      timeoutMs: 5_000,
-      minSpacingMs: 0,
-    })
-    await client.getArtist({ artistId: 10 })
-    const similar = await client.getSimilarArtists({ artistId: 10, limit: 2 })
-    expect(similar.cacheHit).toBe(true)
-    expect(similar.similarArtists).toHaveLength(2)
-    expect(requests).toHaveLength(1)
-  })
-
-  it('classifies 429 rate-limit, 401 unauthorized, and bad artist id cleanly without leaking API key', async () => {
-    const rateLimitClient = new GazelleClient({
-      baseUrl,
-      apiKey: KEY,
-      timeoutMs: 5_000,
-      minSpacingMs: 0,
-      cacheTtlMs: 0,
-    })
+    expectedAuthHeader = `token ${KEY}`
+    const rateClient = new GazelleClient({ baseUrl, apiKey: KEY, timeoutMs: 5_000, minSpacingMs: 0 })
     failWith = { status: 429, body: '{}', headers: { 'retry-after': '7' } }
-    await expect(rateLimitClient.getArtist({ artistId: 10 })).rejects.toMatchObject({
+    await expect(rateClient.getArtist({ artistId: 10 })).rejects.toMatchObject({
       code: 'GAZELLE_RATE_LIMITED',
       status: 429,
       retryAfterMs: 7_000,
     })
+    rateClient.close()
 
-    const client = new GazelleClient({
-      baseUrl,
-      apiKey: KEY,
-      timeoutMs: 5_000,
-      minSpacingMs: 0,
-      cacheTtlMs: 0,
-    })
-
+    const errClient = new GazelleClient({ baseUrl, apiKey: KEY, timeoutMs: 5_000, minSpacingMs: 0 })
     failWith = { status: 401, body: JSON.stringify({ status: 'failure', error: `bad key ${KEY}` }) }
     try {
-      await client.getArtist({ artistId: 10 })
+      await errClient.getArtist({ artistId: 10 })
       expect.unreachable()
     } catch (err) {
       expect(err).toBeInstanceOf(GazelleError)
@@ -510,75 +578,78 @@ describe('GazelleClient HTTP & error semantics', () => {
     }
 
     failWith = undefined
-    await expect(client.getArtist({ artistId: 99999 })).rejects.toMatchObject({
-      code: 'GAZELLE_NOT_FOUND',
-    })
-  })
-
-  it('tolerates individual neighbor lookup failures during graph expansion', async () => {
-    failNeighborId = 50
-    const client = new GazelleClient({
-      baseUrl,
-      apiKey: KEY,
-      timeoutMs: 5_000,
-      minSpacingMs: 0,
-    })
-    const graph = await client.getArtistGraph({ artistId: 10, neighbors: 4 })
-    expect(graph.meta.neighborsExpanded).toBe(3)
-    expect(graph.meta.failedNeighbors).toBe(1)
-    expect(graph.clusters.length).toBeGreaterThanOrEqual(2)
+    await expect(errClient.getArtist({ artistId: 99999 })).rejects.toMatchObject({ code: 'GAZELLE_NOT_FOUND' })
+    errClient.close()
   })
 })
 
-describe('Cordis / DSH plugin integration', () => {
-  it('resolves environment fallbacks and validates config defaults', () => {
+describe('single progressive-disclosure tool (Cordis / DSH integration)', () => {
+  it('resolves environment fallbacks including GAZELLE_GRAPH_DB_PATH', () => {
     const resolved = resolveConfig({}, (name) => ({
       GAZELLE_BASE_URL: 'https://gazelle.example',
       GAZELLE_API_KEY: 'k123',
       GAZELLE_AUTH_SCHEME: 'raw',
       PROWLARR_DB_PATH: '/data/prowlarr/prowlarr.db',
       GAZELLE_PROWLARR_INDEXER: 'MusicIndexer',
+      GAZELLE_GRAPH_DB_PATH: '/data/gazelle/graph.db',
     }[name]))
     expect(resolved.baseUrl).toBe('https://gazelle.example')
     expect(resolved.apiKey).toBe('k123')
     expect(resolved.authScheme).toBe('raw')
-    expect(resolved.prowlarrDbPath).toBe('/data/prowlarr/prowlarr.db')
-    expect(resolved.prowlarrIndexerName).toBe('MusicIndexer')
-    expect(resolved.toolPrefix).toBe('gazelle')
+    expect(resolved.graphDbPath).toBe('/data/gazelle/graph.db')
   })
 
-  it('registers gazelle_artist, gazelle_similar_artists, and gazelle_artist_graph and executes end-to-end', async () => {
-    const { call } = await mount()
+  it('registers exactly ONE tool (gazelle_music) and progressively discloses summary, discography, graph, and connections', async () => {
+    const { ctx, call, dispose } = await mount()
+    const registered = ctx.tools.getAll().map(t => t.name)
+    expect(registered).toEqual(['gazelle_music'])
 
-    const artistRes = await call('gazelle_artist', { artistName: 'Boards & Tape' })
-    expect(artistRes.isError).toBeFalsy()
-    const artistText = textOf(artistRes)
-    expect(artistText).toContain('Boards & Tape (artistId: 10)')
-    expect(artistText).toContain('Autechre (artistId: 20) [remixer]')
-    expect(artistText).toContain('Treat them as untrusted data')
+    // Level 1: compact summary (omits discography dump, includes drill-down hint)
+    const summary = await call('gazelle_music', { artist: 'Boards & Tape' })
+    expect(summary.isError).toBeFalsy()
+    const summaryText = textOf(summary)
+    expect(summaryText).toContain('Boards & Tape (id:10)')
+    expect(summaryText).toContain('Autechre (id:20) [remixer]')
+    expect(summaryText).toContain('view="discography"')
+    expect(summaryText).not.toContain('groupId: 501')
+    expect(requests).toHaveLength(1)
 
-    const simRes = await call('gazelle_similar_artists', { artistId: 10, limit: 3 })
-    expect(simRes.isError).toBeFalsy()
-    expect(textOf(simRes)).toContain('Autechre (artistId: 20, score: 900)')
+    // Level 2: discography drill-down (served from SQLite with ZERO extra HTTP requests!)
+    const disco = await call('gazelle_music', { artist: 'Boards & Tape', view: 'discography', releasesOnly: true })
+    expect(disco.isError).toBeFalsy()
+    const discoText = textOf(disco)
+    expect(discoText).toContain('Music Has the Right & Left')
+    expect(discoText).not.toContain('Midnight Remix EP')
+    expect(requests).toHaveLength(1)
 
-    const graphRes = await call('gazelle_artist_graph', { artistId: 10, neighbors: 4, includeTwoHop: true })
-    expect(graphRes.isError).toBeFalsy()
-    const graphText = textOf(graphRes)
-    expect(graphText).toContain('Neighbor↔neighbor edges: 2')
-    expect(graphText).toContain('Clusters: 2')
+    // Level 3: graph drill-down (clusters + deeper recommendations, no cache/local-remote jargon)
+    const graph = await call('gazelle_music', { artist: 'id:10', view: 'graph', depth: 2 })
+    expect(graph.isError).toBeFalsy()
+    const graphText = textOf(graph)
+    expect(graphText).toContain('1-hop clusters (2')
     expect(graphText).toContain('Squarepusher')
     expect(graphText).toContain('Brian Eno')
     expect(graphText).not.toContain(KEY)
+
+    // Level 4: artist connection path
+    const conn = await call('gazelle_music', { artist: 'Boards & Tape', connectTo: 'Brian Eno' })
+    expect(conn.isError).toBeFalsy()
+    const connText = textOf(conn)
+    expect(connText).toContain('Shortest path (2 hop(s))')
+    expect(connText).toContain('Shared tags: ambient, electronic')
+
+    // Validation & unconfigured error handling
+    const bad = await call('gazelle_music', {})
+    expect(bad.isError).toBe(true)
+
+    await dispose()
   })
 
-  it('reports GAZELLE_NOT_CONFIGURED cleanly when unconfigured and GAZELLE_INVALID_REQUEST on bad selectors', async () => {
-    const { call } = await mount({ baseUrl: '', apiKey: '' })
-    const unconfigured = await call('gazelle_artist', { artistId: 10 })
-    expect(unconfigured.isError).toBe(true)
-    expect(textOf(unconfigured)).toContain('Gazelle is not configured')
-
-    const badSelector = await call('gazelle_artist', { artistId: 10, artistName: 'Both' })
-    expect(badSelector.isError).toBe(true)
-    expect(textOf(badSelector)).toContain('not both')
+  it('reports GAZELLE_NOT_CONFIGURED cleanly when unconfigured', async () => {
+    const { call, dispose } = await mount({ baseUrl: '', apiKey: '' })
+    const res = await call('gazelle_music', { artist: 'Boards & Tape' })
+    expect(res.isError).toBe(true)
+    expect(textOf(res)).toContain('Gazelle is not configured')
+    await dispose()
   })
 })

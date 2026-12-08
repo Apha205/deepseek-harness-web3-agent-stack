@@ -1,42 +1,43 @@
 /**
- * `GazelleClient`: a read-only, rate-limited, cached client for standard
- * Gazelle JSON APIs (`ajax.php`).
+ * `GazelleClient`: a read-only, rate-limited, transparently persisted client
+ * for standard Gazelle JSON APIs (`ajax.php`).
  *
  * - Authenticates via the `Authorization` header (`token <key>` or raw `<key>`),
  *   never via URL query parameters.
  * - Rejects HTTP redirects so the API key is never replayed to another origin.
  * - Routes every outbound request through a conservative sliding-window +
- *   minimum-spacing rate limiter and shares an in-memory TTL cache.
+ *   minimum-spacing rate limiter.
+ * - Persists every fetched artist, tag, collaborator role edge, and similarity
+ *   edge into a transparent SQLite graph store (`GazelleGraphStore`), so the
+ *   music graph grows organically across sessions without exposing local-vs-
+ *   remote details to the agent.
  * - Supports optional read-only credential fallback from a local Prowlarr
  *   SQLite database when `GAZELLE_API_KEY` is not set directly.
- * - Reconstructs the 1-hop similar-artist ego-network (including
- *   neighbor↔neighbor edges and clusters) plus ranked 2-hop candidates.
  *
  * @module dsh-tool-gazelle/client
  */
 
+import { DEFAULT_GRAPH_TTL_MS, GazelleGraphStore } from './graph-store.ts'
+import type { StoredArtistRecord } from './graph-store.ts'
 import { resolveFromProwlarrDb } from './prowlarr-db.ts'
-import { GazelleRateLimiter, parseRetryAfterMs, TtlCache } from './rate-limit.ts'
+import { GazelleRateLimiter, parseRetryAfterMs } from './rate-limit.ts'
 import { GAZELLE_ROLE_NAMES } from './types.ts'
 import type {
   GazelleArtist,
-  GazelleArtistGraph,
   GazelleArtistRequest,
+  GazelleArtistSelector,
   GazelleArtistStats,
   GazelleAuthScheme,
   GazelleCollaborator,
+  GazelleConnectionResult,
+  GazelleConnectRequest,
   GazelleErrorCode,
-  GazelleGraphCluster,
-  GazelleGraphEdge,
-  GazelleGraphNode,
   GazelleGraphRequest,
+  GazelleGraphResult,
   GazelleReleaseGroup,
   GazelleRoleName,
   GazelleSimilarArtist,
-  GazelleSimilarRequest,
   GazelleTagCount,
-  GazelleTwoHopBridge,
-  GazelleTwoHopCandidate,
   GazelleWireArtist,
   GazelleWireEnvelope,
   GazelleWireReleaseGroup,
@@ -53,13 +54,17 @@ export const REDACTED = '[REDACTED]'
 export const DEFAULT_RATE_LIMIT_REQUESTS = 5
 export const DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000
 export const DEFAULT_MIN_SPACING_MS = 250
-export const DEFAULT_CACHE_TTL_MS = 15 * 60_000
-export const DEFAULT_RELEASE_LIMIT = 30
+export const DEFAULT_RELEASE_LIMIT = 25
 export const DEFAULT_COLLABORATOR_LIMIT = 25
-export const DEFAULT_GRAPH_NEIGHBORS = 8
-export const MAX_GRAPH_NEIGHBORS = 15
-export const DEFAULT_TWO_HOP_LIMIT = 15
-export const MAX_BIO_CHARS = 800
+export const DEFAULT_GRAPH_DEPTH = 2
+export const MAX_GRAPH_DEPTH = 4
+export const DEFAULT_DISCOVERY_LIMIT = 15
+export const MAX_DISCOVERY_LIMIT = 30
+export const DEFAULT_MAX_NEW_FETCHES = 8
+export const MAX_NEW_FETCHES = 15
+export const MAX_BIO_CHARS = 600
+const STORE_RELEASE_CAP = 200
+const STORE_COLLAB_CAP = 100
 
 /** Standard Gazelle release type IDs. */
 const RELEASE_TYPE_NAMES: Record<number, string> = {
@@ -80,7 +85,7 @@ const RELEASE_TYPE_NAMES: Record<number, string> = {
   21: 'Unknown',
 }
 
-/** Legacy Gazelle numeric role map (`extendedArtists` keys `1..8`). */
+/** Legacy Gazelle numeric role map (`extendedArtists` keys `1..8`) + named keys. */
 const LEGACY_ROLE_MAP: Record<string, GazelleRoleName> = {
   '1': 'main',
   '2': 'guest',
@@ -123,7 +128,7 @@ export class GazelleError extends Error {
 
 /** Resolved options for {@link GazelleClient}. */
 export interface GazelleClientOptions {
-  /** Base origin (plus optional subpath) of the Gazelle instance, e.g. `https://tracker.example`. */
+  /** Base origin (plus optional subpath) of the Gazelle instance. */
   baseUrl: string
   /** Gazelle API key. */
   apiKey: string
@@ -135,23 +140,49 @@ export interface GazelleClientOptions {
   prowlarrDbPath?: string
   /** Optional Prowlarr indexer name/implementation selector for DB fallback. */
   prowlarrIndexerName?: string
+  /** Path to persistent SQLite music graph DB (empty = in-memory `:memory:`). */
+  graphDbPath?: string
+  /** Freshness window in ms before a stored node is lazily re-fetched (default 7 days). */
+  graphTtlMs?: number
   /** Max outbound requests per sliding window (default 5). */
   rateLimitRequests?: number
   /** Rate-limit sliding window duration in ms (default 10_000). */
   rateLimitWindowMs?: number
   /** Minimum spacing between outbound requests in ms (default 250). */
   minSpacingMs?: number
-  /** Cache TTL in ms (default 900_000 = 15 minutes; `0` disables caching). */
-  cacheTtlMs?: number
   /** Injectable rate limiter for tests. */
   rateLimiter?: GazelleRateLimiter
-  /** Injectable clock for cache timestamps in tests. */
+  /** Injectable graph store for tests. */
+  graphStore?: GazelleGraphStore
+  /** Injectable clock for freshness timestamps in tests. */
   now?: () => number
 }
 
 /** Replace every literal occurrence of the API key in free text. */
 export function redactText(text: string, apiKey: string): string {
   return apiKey.length > 0 ? text.split(apiKey).join(REDACTED) : text
+}
+
+/**
+ * Parse a user/model artist string into a structured selector.
+ *
+ * Uses `id:<number>` to target a specific numeric Gazelle artist ID so numeric
+ * artist names (e.g. `"2814"`, `"311"`) always resolve cleanly as names.
+ */
+export function parseArtistSelector(raw: string): GazelleArtistSelector {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    throw new GazelleError('Artist name or id:<number> must not be empty', 'GAZELLE_INVALID_REQUEST')
+  }
+  const idMatch = /^id:(\d+)$/i.exec(trimmed)
+  if (idMatch !== null) {
+    const id = Number(idMatch[1])
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new GazelleError(`Invalid artist ID selector: "${trimmed}"`, 'GAZELLE_INVALID_REQUEST')
+    }
+    return { artistId: id }
+  }
+  return { artistName: trimmed }
 }
 
 /** Decode common HTML entities emitted by Gazelle PHP JSON serializers. */
@@ -264,7 +295,6 @@ function extractGroupRoles(group: GazelleWireReleaseGroup): Map<GazelleRoleName,
       if (role !== undefined) pushRole(role, entries)
     }
   }
-  // Fallback when a Gazelle fork omits extendedArtists or leaves role 1 empty.
   if (!roles.has('main') && Array.isArray(group.artists)) {
     pushRole('main', group.artists)
   }
@@ -272,8 +302,8 @@ function extractGroupRoles(group: GazelleWireReleaseGroup): Map<GazelleRoleName,
 }
 
 /**
- * Normalize a raw `action=artist` payload into a compact, role-aware artist
- * ontology object suitable for LLM reasoning.
+ * Normalize a raw `action=artist` payload into a role-aware artist ontology
+ * object suitable for persistence and LLM reasoning.
  */
 export function mapArtist(
   wire: GazelleWireArtist,
@@ -286,7 +316,6 @@ export function mapArtist(
   const releaseLimit = options.releaseLimit ?? DEFAULT_RELEASE_LIMIT
   const collaboratorLimit = options.collaboratorLimit ?? DEFAULT_COLLABORATOR_LIMIT
 
-  // Aggregated tags sorted by count descending.
   const tags: GazelleTagCount[] = []
   if (Array.isArray(wire.tags)) {
     for (const rawTag of wire.tags) {
@@ -297,7 +326,6 @@ export function mapArtist(
   }
   tags.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
 
-  // Release groups + collaborator graph across all 8 Gazelle artist roles.
   const collabMap = new Map<number, { artistId: number; name: string; roles: Set<GazelleRoleName>; groups: Map<number, string> }>()
   const releases: GazelleReleaseGroup[] = []
 
@@ -404,195 +432,11 @@ export function mapArtist(
   }
 }
 
-/**
- * Pure graph builder: reconstructs the induced 1-hop ego-network (including
- * neighbor↔neighbor edges and connected-component clusters) plus ranked 2-hop
- * recommendation candidates.
- */
-export function buildArtistGraph(input: {
-  seed: { artistId: number; name: string }
-  seedSimilar: readonly GazelleSimilarArtist[]
-  neighborSimilar: ReadonlyMap<number, readonly GazelleSimilarArtist[]>
-  includeTwoHop: boolean
-  twoHopLimit: number
-  meta: GazelleArtistGraph['meta']
-}): GazelleArtistGraph {
-  const { seed, seedSimilar, neighborSimilar, includeTwoHop, twoHopLimit, meta } = input
-
-  const neighborById = new Map<number, GazelleSimilarArtist>()
-  for (const n of seedSimilar) {
-    if (n.artistId !== seed.artistId) neighborById.set(n.artistId, n)
-  }
-
-  // Canonical undirected edge map keyed by `minId:maxId`.
-  const edgeMap = new Map<string, GazelleGraphEdge>()
-  const addEdge = (a: number, b: number, score: number, kind: 'seed' | 'neighbor', similarId?: number) => {
-    if (a === b) return
-    const sourceId = Math.min(a, b)
-    const targetId = Math.max(a, b)
-    const key = `${sourceId}:${targetId}`
-    const existing = edgeMap.get(key)
-    if (existing === undefined || score > existing.score) {
-      edgeMap.set(key, {
-        sourceId,
-        targetId,
-        score,
-        kind,
-        ...similarId !== undefined ? { similarId } : {},
-      })
-    }
-  }
-
-  // Seed ↔ 1-hop neighbor edges.
-  for (const n of neighborById.values()) {
-    addEdge(seed.artistId, n.artistId, n.score, 'seed', n.similarId)
-  }
-
-  // Adjacency among 1-hop neighbors + 2-hop candidate accumulator.
-  const neighborAdj = new Map<number, Set<number>>()
-  for (const id of neighborById.keys()) neighborAdj.set(id, new Set())
-
-  const twoHopAcc = new Map<number, { artistId: number; name: string; bridges: GazelleTwoHopBridge[] }>()
-
-  for (const [bridgeId, list] of neighborSimilar.entries()) {
-    const bridge = neighborById.get(bridgeId)
-    if (bridge === undefined) continue
-    for (const candidate of list) {
-      if (candidate.artistId === seed.artistId || candidate.artistId === bridgeId) continue
-      if (neighborById.has(candidate.artistId)) {
-        // Neighbor ↔ neighbor edge inside the 1-hop ego-network!
-        addEdge(bridgeId, candidate.artistId, candidate.score, 'neighbor', candidate.similarId)
-        neighborAdj.get(bridgeId)!.add(candidate.artistId)
-        neighborAdj.get(candidate.artistId)!.add(bridgeId)
-      } else if (includeTwoHop) {
-        // 2-hop recommendation candidate bridged by `bridge`.
-        let entry = twoHopAcc.get(candidate.artistId)
-        if (entry === undefined) {
-          entry = { artistId: candidate.artistId, name: candidate.name, bridges: [] }
-          twoHopAcc.set(candidate.artistId, entry)
-        }
-        if (!entry.bridges.some(b => b.artistId === bridgeId)) {
-          entry.bridges.push({
-            artistId: bridgeId,
-            name: bridge.name,
-            seedToBridgeScore: bridge.score,
-            bridgeToCandidateScore: candidate.score,
-          })
-        }
-      }
-    }
-  }
-
-  // Build nodes (seed first, then 1-hop neighbors sorted by scoreFromSeed desc).
-  const nodes: GazelleGraphNode[] = [
-    {
-      artistId: seed.artistId,
-      name: seed.name,
-      scoreFromSeed: 0,
-      neighborDegree: neighborById.size,
-      connectedNeighbors: [...neighborById.values()]
-        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-        .map(n => n.name),
-    },
-    ...[...neighborById.values()]
-      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-      .map(n => {
-        const peers = [...(neighborAdj.get(n.artistId) ?? [])]
-          .map(id => neighborById.get(id)!)
-          .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-        return {
-          artistId: n.artistId,
-          name: n.name,
-          scoreFromSeed: n.score,
-          neighborDegree: peers.length,
-          connectedNeighbors: peers.map(p => p.name),
-        }
-      }),
-  ]
-
-  // Connected components of the 1-hop neighbor subgraph (seed removed).
-  const visited = new Set<number>()
-  const rawClusters: Array<{ members: Array<{ artistId: number; name: string; scoreFromSeed: number }>; internalEdges: number }> = []
-  for (const neighbor of neighborById.values()) {
-    if (visited.has(neighbor.artistId)) continue
-    const queue = [neighbor.artistId]
-    visited.add(neighbor.artistId)
-    const componentIds: number[] = []
-    while (queue.length > 0) {
-      const cur = queue.shift()!
-      componentIds.push(cur)
-      for (const next of neighborAdj.get(cur) ?? []) {
-        if (!visited.has(next)) {
-          visited.add(next)
-          queue.push(next)
-        }
-      }
-    }
-    const memberSet = new Set(componentIds)
-    let internalEdges = 0
-    for (const id of componentIds) {
-      for (const peer of neighborAdj.get(id) ?? []) {
-        if (memberSet.has(peer) && id < peer) internalEdges += 1
-      }
-    }
-    const members = componentIds
-      .map(id => {
-        const item = neighborById.get(id)!
-        return { artistId: item.artistId, name: item.name, scoreFromSeed: item.score }
-      })
-      .sort((a, b) => b.scoreFromSeed - a.scoreFromSeed || a.name.localeCompare(b.name))
-    rawClusters.push({ members, internalEdges })
-  }
-
-  rawClusters.sort((a, b) =>
-    b.members.length - a.members.length
-    || b.internalEdges - a.internalEdges
-    || (b.members[0]?.scoreFromSeed ?? 0) - (a.members[0]?.scoreFromSeed ?? 0),
-  )
-  const clusters: GazelleGraphCluster[] = rawClusters.map((c, idx) => ({ id: idx + 1, ...c }))
-
-  // Rank 2-hop candidates by multi-bridge convergence & geometric-mean affinity.
-  const twoHopCandidates: GazelleTwoHopCandidate[] = includeTwoHop
-    ? [...twoHopAcc.values()]
-        .map(entry => {
-          const bridges = [...entry.bridges].sort(
-            (a, b) => b.bridgeToCandidateScore - a.bridgeToCandidateScore || b.seedToBridgeScore - a.seedToBridgeScore,
-          )
-          const combinedScore = bridges.reduce(
-            (sum, b) => sum + Math.round(Math.sqrt(Math.max(0, b.seedToBridgeScore) * Math.max(0, b.bridgeToCandidateScore))),
-            0,
-          )
-          return {
-            artistId: entry.artistId,
-            name: entry.name,
-            bridgeCount: bridges.length,
-            combinedScore,
-            bridges,
-          }
-        })
-        .sort((a, b) => b.bridgeCount - a.bridgeCount || b.combinedScore - a.combinedScore || a.name.localeCompare(b.name))
-        .slice(0, Math.max(0, twoHopLimit))
-    : []
-
-  const edges = [...edgeMap.values()].sort((a, b) =>
-    (a.kind === b.kind ? 0 : a.kind === 'seed' ? -1 : 1) || b.score - a.score || a.sourceId - b.sourceId,
-  )
-
-  return {
-    seed,
-    nodes,
-    edges,
-    clusters,
-    twoHopCandidates,
-    meta,
-  }
-}
-
-/** Read-only, rate-limited, cached Gazelle JSON API client. */
+/** Read-only, rate-limited, transparently persisted Gazelle JSON API client. */
 export class GazelleClient {
   private readonly rateLimiter: GazelleRateLimiter
-  private readonly artistCache: TtlCache<GazelleWireArtist>
-  private readonly similarCache: TtlCache<GazelleSimilarArtist[]>
+  private readonly store: GazelleGraphStore
+  private readonly ownsStore: boolean
   private readonly authScheme: GazelleAuthScheme
   private cachedDbCreds: { baseUrl: string; apiKey: string } | undefined
 
@@ -604,9 +448,22 @@ export class GazelleClient {
       minSpacingMs: options.minSpacingMs ?? DEFAULT_MIN_SPACING_MS,
       ...options.now !== undefined ? { now: options.now } : {},
     })
-    const ttlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
-    this.artistCache = new TtlCache<GazelleWireArtist>({ ttlMs, maxEntries: 256, ...options.now !== undefined ? { now: options.now } : {} })
-    this.similarCache = new TtlCache<GazelleSimilarArtist[]>({ ttlMs, maxEntries: 1024, ...options.now !== undefined ? { now: options.now } : {} })
+    if (options.graphStore !== undefined) {
+      this.store = options.graphStore
+      this.ownsStore = false
+    } else {
+      this.store = new GazelleGraphStore({
+        ...options.graphDbPath !== undefined ? { dbPath: options.graphDbPath } : {},
+        ttlMs: options.graphTtlMs ?? DEFAULT_GRAPH_TTL_MS,
+        ...options.now !== undefined ? { now: options.now } : {},
+      })
+      this.ownsStore = true
+    }
+  }
+
+  /** Close the underlying SQLite handle if owned by this client. */
+  close(): void {
+    if (this.ownsStore) this.store.close()
   }
 
   /** Resolve effective `(baseUrl, apiKey)` from explicit config or optional Prowlarr DB fallback. */
@@ -631,210 +488,215 @@ export class GazelleClient {
     return undefined
   }
 
-  /** Whether the client has enough configuration to issue requests. */
+  /** Whether the client has enough configuration to issue remote requests. */
   configured(): boolean {
     return this.resolveCredentials() !== undefined
   }
 
-  /** Clear cached API responses. */
-  clearCache(): void {
-    this.artistCache.clear()
-    this.similarCache.clear()
-  }
-
   /**
-   * Fetch and normalize an artist ontology (`ajax.php?action=artist`) by
-   * `artistId` or `artistName`.
+   * Fetch and normalize an artist ontology, transparently reading through the
+   * persistent SQLite graph store.
    */
   async getArtist(request: GazelleArtistRequest, signal?: AbortSignal): Promise<GazelleArtist> {
-    const { wire } = await this.fetchArtistWire(request, signal)
-    const mapped = mapArtist(wire, {
-      ...request.releaseLimit !== undefined ? { releaseLimit: request.releaseLimit } : {},
-      ...request.collaboratorLimit !== undefined ? { collaboratorLimit: request.collaboratorLimit } : {},
+    const selector: GazelleArtistSelector = request.artistId !== undefined
+      ? { artistId: request.artistId }
+      : { artistName: (request.artistName ?? '').trim() }
+    const record = await this.ensureArtist(selector, signal)
+    return this.store.assembleArtist(record, {
+      ...request.releasesOnly !== undefined ? { releasesOnly: request.releasesOnly } : {},
+      releaseLimit: request.releaseLimit ?? DEFAULT_RELEASE_LIMIT,
+      collaboratorLimit: request.collaboratorLimit ?? DEFAULT_COLLABORATOR_LIMIT,
     })
-    if (mapped === undefined) {
-      throw new GazelleError('Gazelle returned an artist payload without a valid id/name', 'GAZELLE_BAD_RESPONSE')
-    }
-    return mapped
   }
 
   /**
-   * Fetch 1-hop similar artists (`ajax.php?action=similar_artists`), resolving
-   * `artistName` via `action=artist` when no `artistId` is provided.
+   * Explore clusters and multi-hop / multi-seed recommendations.
+   *
+   * Transparently reads from SQLite first, lazily expands only unseen or stale
+   * top neighbors up to a conservative per-call fetch budget, writes everything
+   * back to SQLite, and ranks recommendations across the entire accumulated
+   * neighborhood.
    */
-  async getSimilarArtists(
-    request: GazelleSimilarRequest,
-    signal?: AbortSignal,
-  ): Promise<{ artistId: number; artistName?: string; similarArtists: GazelleSimilarArtist[]; cacheHit: boolean }> {
-    const limit = request.limit
-    if (request.artistId === undefined) {
-      const artistName = request.artistName?.trim() ?? ''
-      if (artistName === '') {
-        throw new GazelleError('Provide either artistId or artistName', 'GAZELLE_INVALID_REQUEST')
-      }
-      const { wire, cacheHit } = await this.fetchArtistWire({ artistName }, signal)
-      const resolvedId = toInt(wire.id)
-      const resolvedName = cleanText(wire.name)
-      if (resolvedId === undefined || resolvedId <= 0) {
-        throw new GazelleError('Gazelle returned an artist payload without a valid id', 'GAZELLE_BAD_RESPONSE')
-      }
-      const similar = mapSimilarArtists(wire.similarArtists, limit)
-      return {
-        artistId: resolvedId,
-        ...resolvedName !== undefined ? { artistName: resolvedName } : {},
-        similarArtists: similar,
-        cacheHit,
+  async exploreGraph(request: GazelleGraphRequest, signal?: AbortSignal): Promise<GazelleGraphResult> {
+    if (request.seeds.length === 0) {
+      throw new GazelleError('Provide at least one seed artist', 'GAZELLE_INVALID_REQUEST')
+    }
+    const depth = Math.min(Math.max(2, request.depth ?? DEFAULT_GRAPH_DEPTH), MAX_GRAPH_DEPTH)
+    const limit = Math.min(Math.max(1, request.limit ?? DEFAULT_DISCOVERY_LIMIT), MAX_DISCOVERY_LIMIT)
+    const maxNewFetches = Math.min(Math.max(0, request.maxNewFetches ?? DEFAULT_MAX_NEW_FETCHES), MAX_NEW_FETCHES)
+
+    // 1. Ensure all seed artists are present & fresh in SQLite.
+    const resolvedSeeds: Array<{ artistId: number; name: string }> = []
+    const seenSeedIds = new Set<number>()
+    for (const sel of request.seeds) {
+      const rec = await this.ensureArtist(sel, signal)
+      if (!seenSeedIds.has(rec.artistId)) {
+        seenSeedIds.add(rec.artistId)
+        resolvedSeeds.push({ artistId: rec.artistId, name: rec.name })
       }
     }
 
-    const { list, cacheHit } = await this.fetchSimilarById(request.artistId, limit, signal)
+    // 2. Round-robin expand unseen/stale top 1-hop neighbors across seeds within budget.
+    const queues = resolvedSeeds.map(s => this.store.getSimilarNeighbors(s.artistId, 12))
+    let fetchesUsed = 0
+    const expandedIds = new Set<number>()
+
+    outer: for (let rank = 0; rank < 12; rank++) {
+      for (const queue of queues) {
+        if (fetchesUsed >= maxNewFetches) break outer
+        const candidate = queue[rank]
+        if (candidate === undefined || seenSeedIds.has(candidate.artistId) || expandedIds.has(candidate.artistId)) continue
+        expandedIds.add(candidate.artistId)
+        const didFetch = await this.ensureSimilarBestEffort(candidate.artistId, candidate.name, signal)
+        if (didFetch) fetchesUsed += 1
+      }
+    }
+
+    // 3. Query accumulated SQLite graph for clusters (single-seed) and ranked discovery.
+    const { clusters, neighborEdgesCount } = resolvedSeeds.length === 1
+      ? this.store.computeEgoClusters(resolvedSeeds[0]!.artistId, 15)
+      : { clusters: [], neighborEdgesCount: 0 }
+
+    const recommendations = this.store.discover({
+      seeds: resolvedSeeds,
+      depth,
+      ...request.tags !== undefined ? { tags: request.tags } : {},
+      limit,
+    })
+
     return {
-      artistId: request.artistId,
-      similarArtists: limit !== undefined ? list.slice(0, limit) : list,
-      cacheHit,
+      seeds: resolvedSeeds,
+      depth,
+      tagFilter: (request.tags ?? []).map(t => t.trim().toLowerCase()).filter(t => t !== ''),
+      clusters,
+      recommendations,
+      neighborEdgesCount,
     }
   }
 
   /**
-   * Reconstruct the induced 1-hop similar-artist ego-network (including
-   * neighbor↔neighbor edges and clusters) and optional 2-hop candidates.
+   * Find the shortest similarity or collaborator path between two artists,
+   * lazily expanding a bounded bidirectional frontier when needed.
    */
-  async getArtistGraph(request: GazelleGraphRequest, signal?: AbortSignal): Promise<GazelleArtistGraph> {
-    const neighborsRequested = Math.min(
-      Math.max(1, request.neighbors ?? DEFAULT_GRAPH_NEIGHBORS),
-      MAX_GRAPH_NEIGHBORS,
-    )
-    const includeTwoHop = request.includeTwoHop ?? true
-    const twoHopLimit = request.twoHopLimit ?? DEFAULT_TWO_HOP_LIMIT
+  async connectArtists(request: GazelleConnectRequest, signal?: AbortSignal): Promise<GazelleConnectionResult> {
+    const maxDepth = Math.min(Math.max(1, request.maxDepth ?? 4), 6)
+    const maxNewFetches = Math.min(Math.max(0, request.maxNewFetches ?? DEFAULT_MAX_NEW_FETCHES), MAX_NEW_FETCHES)
 
-    let apiCallsUsed = 0
-    let cacheHits = 0
+    const fromRec = await this.ensureArtist(request.from, signal)
+    const toRec = await this.ensureArtist(request.to, signal)
 
-    // Step 1: Fetch seed artist (gives us canonical id, name, and 1-hop similarArtists in one call).
-    const { wire: seedWire, cacheHit: seedHit } = await this.fetchArtistWire({
-      ...request.artistId !== undefined ? { artistId: request.artistId } : {},
-      ...request.artistName !== undefined ? { artistName: request.artistName } : {},
-      releasesOnly: true,
-    }, signal)
-    if (seedHit) cacheHits += 1
-    else apiCallsUsed += 1
+    const fromTags = new Set(this.store.getArtistTags(fromRec.artistId))
+    const sharedTags = this.store.getArtistTags(toRec.artistId).filter(t => fromTags.has(t)).slice(0, 10)
 
-    const seedId = toInt(seedWire.id)
-    const seedName = cleanText(seedWire.name)
-    if (seedId === undefined || seedId <= 0 || seedName === undefined) {
-      throw new GazelleError('Gazelle returned an artist payload without a valid id/name', 'GAZELLE_BAD_RESPONSE')
-    }
+    const fromCollabs = new Set(this.store.getCollaborators(fromRec.artistId).map(c => c.artistId))
+    const sharedCollaborators = this.store
+      .getCollaborators(toRec.artistId)
+      .filter(c => fromCollabs.has(c.artistId))
+      .map(c => c.name)
+      .slice(0, 10)
 
-    const seedSimilar = mapSimilarArtists(seedWire.similarArtists, neighborsRequested)
-    const neighborSimilar = new Map<number, GazelleSimilarArtist[]>()
-    let failedNeighbors = 0
+    let path = this.store.findShortestPath(fromRec.artistId, toRec.artistId, maxDepth)
 
-    // Step 2: Expand top-k 1-hop neighbors sequentially through the rate limiter + cache.
-    for (const neighbor of seedSimilar) {
-      if (signal?.aborted === true) {
-        throw new GazelleError('Gazelle graph request aborted', 'GAZELLE_ABORTED', { cause: signal.reason })
-      }
-      try {
-        const { list, cacheHit } = await this.fetchSimilarById(neighbor.artistId, 50, signal)
-        if (cacheHit) cacheHits += 1
-        else apiCallsUsed += 1
-        neighborSimilar.set(neighbor.artistId, list)
-      } catch (error: unknown) {
-        if (error instanceof GazelleError && (
-          error.code === 'GAZELLE_ABORTED'
-          || error.code === 'GAZELLE_UNAUTHORIZED'
-          || error.code === 'GAZELLE_RATE_LIMITED'
-        )) {
-          throw error
+    // If not yet connected in the accumulated graph, expand a bounded bidirectional 1-hop frontier.
+    if (path === undefined && maxNewFetches > 0) {
+      const fromNeighbors = this.store.getSimilarNeighbors(fromRec.artistId, 6)
+      const toNeighbors = this.store.getSimilarNeighbors(toRec.artistId, 6)
+      const tried = new Set<number>([fromRec.artistId, toRec.artistId])
+      let fetchesUsed = 0
+
+      for (let i = 0; i < 6 && fetchesUsed < maxNewFetches; i++) {
+        for (const list of [fromNeighbors, toNeighbors]) {
+          if (fetchesUsed >= maxNewFetches) break
+          const item = list[i]
+          if (item === undefined || tried.has(item.artistId)) continue
+          tried.add(item.artistId)
+          const didFetch = await this.ensureSimilarBestEffort(item.artistId, item.name, signal)
+          if (didFetch) fetchesUsed += 1
         }
-        failedNeighbors += 1
+        path = this.store.findShortestPath(fromRec.artistId, toRec.artistId, maxDepth)
+        if (path !== undefined) break
       }
     }
 
-    return buildArtistGraph({
-      seed: { artistId: seedId, name: seedName },
-      seedSimilar,
-      neighborSimilar,
-      includeTwoHop,
-      twoHopLimit,
-      meta: {
-        neighborsRequested,
-        neighborsExpanded: neighborSimilar.size,
-        failedNeighbors,
-        apiCallsUsed,
-        cacheHits,
-      },
-    })
+    return {
+      from: { artistId: fromRec.artistId, name: fromRec.name },
+      to: { artistId: toRec.artistId, name: toRec.name },
+      connected: path !== undefined,
+      ...path !== undefined ? { hops: path.length } : {},
+      path: path ?? [],
+      sharedTags,
+      sharedCollaborators,
+    }
   }
 
-  private async fetchArtistWire(
-    request: { artistId?: number; artistName?: string; releasesOnly?: boolean },
-    signal?: AbortSignal,
-  ): Promise<{ wire: GazelleWireArtist; cacheHit: boolean }> {
-    const params = new URLSearchParams({ action: 'artist' })
-    let cacheKey: string
-    const releasesFlag = request.releasesOnly === true ? '1' : '0'
+  private async ensureArtist(selector: GazelleArtistSelector, signal?: AbortSignal): Promise<StoredArtistRecord> {
+    const existing = 'artistId' in selector
+      ? this.store.getArtistById(selector.artistId)
+      : this.store.getArtistByName(selector.artistName)
 
-    if (request.artistId !== undefined) {
-      if (!Number.isInteger(request.artistId) || request.artistId < 1) {
+    if (existing !== undefined && this.store.isFresh(existing.artistFetchedAt)) {
+      return existing
+    }
+
+    const params = new URLSearchParams({ action: 'artist' })
+    if ('artistId' in selector) {
+      if (!Number.isInteger(selector.artistId) || selector.artistId < 1) {
         throw new GazelleError('artistId must be a positive integer', 'GAZELLE_INVALID_REQUEST')
       }
-      params.set('id', String(request.artistId))
-      cacheKey = `artist:id:${request.artistId}:ro:${releasesFlag}`
-    } else if (request.artistName !== undefined && request.artistName.trim() !== '') {
-      const trimmed = request.artistName.trim()
-      params.set('artistname', trimmed)
-      cacheKey = `artist:name:${trimmed.toLowerCase()}:ro:${releasesFlag}`
+      params.set('id', String(selector.artistId))
     } else {
-      throw new GazelleError('Provide either artistId or artistName', 'GAZELLE_INVALID_REQUEST')
+      const name = selector.artistName.trim()
+      if (name === '') throw new GazelleError('Artist name must not be empty', 'GAZELLE_INVALID_REQUEST')
+      params.set('artistname', name)
     }
-    if (request.releasesOnly === true) params.set('artistreleases', '1')
-
-    const cached = this.artistCache.get(cacheKey)
-    if (cached !== undefined) return { wire: cached, cacheHit: true }
 
     const response = await this.ajaxGet(params, signal)
     if (response === null || typeof response !== 'object' || Array.isArray(response)) {
       throw new GazelleError('Gazelle returned an invalid artist response', 'GAZELLE_BAD_RESPONSE')
     }
-    const wire = response as GazelleWireArtist
-    this.artistCache.set(cacheKey, wire)
-    // Also populate canonical ID and similar-artists cache entries to avoid duplicate calls.
-    const resolvedId = toInt(wire.id)
-    if (resolvedId !== undefined && resolvedId > 0) {
-      this.artistCache.set(`artist:id:${resolvedId}:ro:${releasesFlag}`, wire)
-      if (Array.isArray(wire.similarArtists)) {
-        this.similarCache.set(`similar:${resolvedId}`, mapSimilarArtists(wire.similarArtists))
-      }
+    const mapped = mapArtist(response as GazelleWireArtist, {
+      releaseLimit: STORE_RELEASE_CAP,
+      collaboratorLimit: STORE_COLLAB_CAP,
+    })
+    if (mapped === undefined) {
+      throw new GazelleError('Gazelle returned an artist payload without a valid id/name', 'GAZELLE_BAD_RESPONSE')
     }
-    return { wire, cacheHit: false }
+    this.store.saveArtist(mapped)
+    return this.store.getArtistById(mapped.artistId)!
   }
 
-  private async fetchSimilarById(
-    artistId: number,
-    limit: number | undefined,
-    signal?: AbortSignal,
-  ): Promise<{ list: GazelleSimilarArtist[]; cacheHit: boolean }> {
-    if (!Number.isInteger(artistId) || artistId < 1) {
-      throw new GazelleError('artistId must be a positive integer', 'GAZELLE_INVALID_REQUEST')
+  /** Lazily ensure an artist's 1-hop similarity neighborhood is fresh; returns true iff a remote call was made. */
+  private async ensureSimilarBestEffort(artistId: number, artistName: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted === true) {
+      throw new GazelleError('Gazelle request aborted', 'GAZELLE_ABORTED', { cause: signal.reason })
     }
-    const cacheKey = `similar:${artistId}`
-    const cached = this.similarCache.get(cacheKey)
-    if (cached !== undefined) return { list: cached, cacheHit: true }
-
-    const params = new URLSearchParams({
-      action: 'similar_artists',
-      id: String(artistId),
-      // Request full list (50) so cache serves any smaller limit later.
-      limit: String(Math.max(50, limit ?? 50)),
-    })
-    const response = await this.ajaxGet(params, signal)
-    if (!Array.isArray(response)) {
-      throw new GazelleError('Gazelle returned a non-array similar_artists payload', 'GAZELLE_BAD_RESPONSE')
+    const existing = this.store.getArtistById(artistId)
+    if (existing !== undefined && this.store.isFresh(existing.similarFetchedAt)) {
+      return false
     }
-    const list = mapSimilarArtists(response as GazelleWireSimilarItem[])
-    this.similarCache.set(cacheKey, list)
-    return { list, cacheHit: false }
+    try {
+      const params = new URLSearchParams({
+        action: 'similar_artists',
+        id: String(artistId),
+        limit: '50',
+      })
+      const response = await this.ajaxGet(params, signal)
+      if (Array.isArray(response)) {
+        const list = mapSimilarArtists(response as GazelleWireSimilarItem[])
+        this.store.saveSimilarArtists(artistId, list, artistName)
+      }
+      return true
+    } catch (error: unknown) {
+      if (error instanceof GazelleError && (
+        error.code === 'GAZELLE_ABORTED'
+        || error.code === 'GAZELLE_UNAUTHORIZED'
+        || error.code === 'GAZELLE_RATE_LIMITED'
+      )) {
+        throw error
+      }
+      // Best-effort neighbor expansion: skip transient single-neighbor misses.
+      return true
+    }
   }
 
   /** One rate-limited, authenticated GET against `ajax.php`. */

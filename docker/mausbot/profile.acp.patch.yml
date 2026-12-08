@@ -175,6 +175,7 @@
     authScheme: !!js process.env.GAZELLE_AUTH_SCHEME || undefined
     prowlarrDbPath: /data/prowlarr/prowlarr.db
     prowlarrIndexerName: !!js process.env.GAZELLE_PROWLARR_INDEXER || undefined
+    graphDbPath: /data/gazelle/graph.db
 
 - id: tool-acquisition
   config:
