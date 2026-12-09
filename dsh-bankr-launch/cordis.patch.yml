@@ -1,0 +1,33 @@
+# dsh-bankr-launch bundle: Bankr token launcher over @bankr/launch-sdk.
+#
+# bankr_status / bankr_plan / bankr_launch_info / bankr_launches are free
+# reads. bankr_register_pad (own open launchpad; pays the registry bond),
+# bankr_launch (ERC-20 + locked Uniswap v4 pool in one tx), bankr_claim
+# and bankr_claim_all (fee sweeps) sign per operation through ctx.wallet
+# — no key material in Node or config. The plugin injects
+# ['tools', 'wallet'] (Cordis forbids touching undeclared services), so
+# dsh-wallet must be mounted; dsh-wallet-ethereum is additionally
+# required for signing, and execute tools need a `wallet:` name below.
+#
+# install: dsh plugin --profile <name> add /path/to/dsh-bankr-launch
+#
+# Workflow: bankr_status → bankr_register_pad (once per chain; it returns
+# your launchpadId) → set launchpadId below (or pass it per call) →
+# bankr_plan → bankr_launch. Bankr's own pad 0 is signed by Bankr and
+# this SDK cannot launch on it.
+#
+# Local fork RPC: export FORK_RPC=http://127.0.0.1:8545 and the plugin
+# points its reads there (env wins over the config below); the SDK's
+# shipped contract addresses still apply.
+- insert:
+    - id: bankr-launch
+      name: 'dsh-bankr-launch'
+      config:
+        chain: base
+        chainId: 8453
+        rpcUrl: https://mainnet.base.org
+        # launchpadId: '1'  # your pad from bankr_register_pad; launches
+        #                   # naming none use it (pad 0 is refused)
+        # wallet: my-wallet # dsh-wallet name signing bankr_launch /
+        #                   # bankr_register_pad / bankr_claim*; reads
+        #                   # work without it

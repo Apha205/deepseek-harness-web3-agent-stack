@@ -93,7 +93,7 @@ export function apply(ctx: Context, config: Config): void {
     }
   })
 
-  on('rr/launched', payload => {
+  on('bankr/launched', payload => {
     store.append({
       ts: Date.now(),
       kind: 'launch',
@@ -101,16 +101,16 @@ export function apply(ctx: Context, config: Config): void {
       token: typeof payload['token'] === 'string' ? payload['token'] : undefined,
       symbol: typeof payload['symbol'] === 'string' ? payload['symbol'] : undefined,
       tx: typeof payload['tx'] === 'string' ? payload['tx'] : undefined,
-      factory: typeof payload['factory'] === 'string' ? payload['factory'] : undefined,
+      factory: typeof payload['launchpadId'] === 'string' ? payload['launchpadId'] : undefined,
       seedUsd: typeof payload['seedUsd'] === 'number' ? payload['seedUsd'] : undefined,
     })
   })
 
-  on('rr/swept', payload => {
+  on('bankr/claimed', payload => {
     store.append({
       ts: Date.now(),
       kind: 'revenue',
-      stream: 'royalty',
+      stream: 'bankr-fees',
       amount: Number(payload['amount'] ?? 0),
       token: typeof payload['token'] === 'string' ? payload['token'] : undefined,
       tx: typeof payload['tx'] === 'string' ? payload['tx'] : undefined,

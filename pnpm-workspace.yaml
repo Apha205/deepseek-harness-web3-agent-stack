@@ -9,7 +9,7 @@ packages:
   - dsh-arkiv
   - dsh-erc8004
   - dsh-haven-aol
-  - dsh-royalty-router
+  - dsh-bankr-launch
   - dsh-tool-prowlarr
   - dsh-tool-gazelle
   - dsh-tool-acquisition

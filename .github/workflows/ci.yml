@@ -28,18 +28,14 @@ jobs:
             && git remote add origin https://github.com/Haven-hvn/haven-aol.git \
             && git fetch -q --depth 1 origin 2fc5bbfba170d7665b902fefb1ed8605ae14535c \
             && git checkout -q FETCH_HEAD && cd ..
-          git init -q mint-glue-graduate && cd mint-glue-graduate \
-            && git remote add origin https://github.com/Haven-hvn/mint-glue-graduate.git \
-            && git fetch -q --depth 1 origin 5f8b8b79f22e4d10508059c56874ee409d26b581 \
-            && git checkout -q FETCH_HEAD && cd ..
+          # dsh-bankr-launch's @bankr/launch-sdk comes from npm (pinned
+          # in its package.json) — no sibling clone needed.
 
       - name: Build sibling sources
         run: |
           set -euo pipefail
           npm --prefix ../haven-aol/packages/typescript ci --no-audit --no-fund --ignore-scripts
           npm --prefix ../haven-aol/packages/typescript run build
-          npm --prefix ../mint-glue-graduate/sdk ci --no-audit --no-fund --ignore-scripts
-          npm --prefix ../mint-glue-graduate/sdk run build
 
       # dsh 0.2.3 requires Node ^24.22.3 (package engines); the runner default
       # is older, so pin the toolcache explicitly.

@@ -156,8 +156,9 @@
     fetchRootKey: false
     keyStorePath: /data/haven-aol/keys.json
 
-- id: royalty-router
+- id: bankr-launch
   config:
+    chain: base
     chainId: 8453
     rpcUrl: https://mainnet.base.org
     wallet: agent
@@ -202,12 +203,14 @@
       keys or seeds — addresses and principals only.
 
       CHAIN POSTURE — testnets by default. Balances: Sepolia, Base Sepolia,
-      Filecoin calibration. Arkiv: Rabdi testnet. Royalty launches have no
-      testnet factory configured: quote/advise freely, but never reconfigure a
-      mainnet factory or chain without the user explicitly asking in this chat.
-      Exception: FORK_RPC / FORK_FACTORY point at a LOCAL anvil fork of Base
-      (chain 8453) with play funds only — rr_launch / rr_sweep / rr_heartbeat
-      there are always allowed; never point them at real mainnet.
+      Filecoin calibration. Arkiv: Rabdi testnet. Bankr launches run on
+      Base mainnet (chain 8453) only: bankr_status / bankr_plan /
+      bankr_launch_info are free reads, but bankr_register_pad /
+      bankr_launch / bankr_claim spend real ETH — never run them (and
+      never reconfigure chain/rpcUrl) without the user explicitly asking
+      in this chat. Exception: FORK_RPC points at a LOCAL anvil fork of
+      Base with play funds only — there, plan/launch/claim rehearsals
+      are always allowed; never point them at real mainnet.
 
       MEDIA PIPELINE — search with prowlarr_search, fetch with acquire_submit
       (non-blocking; the host wakes this session when the download reaches a

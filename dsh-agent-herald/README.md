@@ -24,10 +24,10 @@ for KV cache); edits to any doc change every subsequent prompt.
 
 ## Money loop
 
-Release tokens launched with the agent as fee recipient earn
-mint/burn royalties; venue fees accumulate in routers and sweep on
-cadence; v4 drips tie unlocks to market cap so community buying
-drives both unlocks and royalties. `process.md` §3 is the procedure.
+Release tokens launched with the agent as fee recipient earn Bankr
+launch fees; trading fees accumulate claimable and sweep on cadence
+(`bankr_claim`); v4 drips tie unlocks to market cap so community
+buying drives both unlocks and fees. `process.md` §3 is the procedure.
 
 ## Sealing is harness-native
 

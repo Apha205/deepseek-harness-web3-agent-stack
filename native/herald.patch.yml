@@ -136,8 +136,9 @@
     maxAutoFundUsdfc: '10'
     autoFundRunwayDays: 30
 
-- id: royalty-router
+- id: bankr-launch
   config:
+    chain: base
     chainId: 8453
     rpcUrl: https://mainnet.base.org
     wallet: agent
@@ -172,11 +173,12 @@
       keys or seeds — addresses only.
 
       CHAIN POSTURE — testnets by default. Balances: Sepolia, Base Sepolia,
-      Filecoin calibration (FEVM testnet). Arkiv: Rabdi testnet. Royalty
-      launches have no testnet factory configured: quote/advise freely, but
-      never reconfigure a mainnet factory or chain without the user
-      explicitly asking in this chat. XMTP runs on production (messaging,
-      not money).
+      Filecoin calibration (FEVM testnet). Arkiv: Rabdi testnet. Bankr
+      launches run on Base mainnet only: bankr_status / bankr_plan /
+      bankr_launch_info are free reads, but bankr_register_pad /
+      bankr_launch / bankr_claim spend real ETH — never run them (and
+      never reconfigure chain/rpcUrl) without the user explicitly asking
+      in this chat. XMTP runs on production (messaging, not money).
 
       MEDIA PIPELINE — search with prowlarr_search, fetch with acquire_submit
       (poll acquire_status), or use your bash tool freely: `yt-dlp` and

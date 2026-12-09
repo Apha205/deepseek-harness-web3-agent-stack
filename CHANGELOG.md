@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — 2026-12-09
+
+- feat(bankr): replace the mint.club royalty-router with Bankr launches
+  - `dsh-royalty-router` (over `@royalty-router/sdk` /
+    mint-glue-graduate) is deleted, with its `rr_*` tools, the
+    mint-glue sibling clones in both Dockerfiles and CI, and its
+    profile rows.
+  - New `dsh-bankr-launch` over `@bankr/launch-sdk@1.0.0` (npm):
+    `bankr_status`, `bankr_plan`, `bankr_register_pad` (own open
+    launchpad — the SDK cannot launch on Bankr's signed pad 0),
+    `bankr_launch`, `bankr_launch_info`, `bankr_launches`,
+    `bankr_claim`, `bankr_claim_all`. Same wallet seam and
+    exactly-once ledger shape; launch read-back uses the
+    deterministic-salt predicted token.
+  - Exactly-once default writes, observatory listeners
+    (`bankr/launched`/`bankr/claimed`), Herald money-loop docs, and
+    the docker/native/mausbot profiles now name the `bankr_*` tools.
+
 ## Unreleased — 2026-12-05
 
 - chore(deps): upgrade harness train to dsh 0.2.3-alpha.4 (schemastery

@@ -33,8 +33,9 @@ are gone; do not reinstall them.
 ## Chain posture
 
 Testnets: Sepolia, Base Sepolia, Filecoin calibration (FEVM testnet),
-Arkiv Rabdi. XMTP is production (messaging, not money). Royalty router
-rides Base mainnet config for quotes (no factory deployed — advise only).
+Arkiv Rabdi. XMTP is production (messaging, not money). Bankr launches
+ride Base mainnet config (`dsh-bankr-launch`): reads/plans are free,
+register/launch/claim spend real ETH and stay behind explicit asks.
 
 ## Reinstall / update
 
@@ -52,7 +53,7 @@ dsh plugin --profile herald add \
   "$STACK/dsh-exactly-once" "$STACK/dsh-wallet" "$STACK/dsh-wallet-ethereum" \
   "$STACK/dsh-wallet-tools" "$STACK/dsh-treasury" "$STACK/dsh-channel-xmtp" \
   "$STACK/dsh-storage-synapse" "$STACK/dsh-arkiv" "$STACK/dsh-erc8004" \
-  "$STACK/dsh-royalty-router" "$STACK/dsh-haven-aol" "$STACK/dsh-persona" \
+  "$STACK/dsh-bankr-launch" "$STACK/dsh-haven-aol" "$STACK/dsh-persona" \
   "$STACK/dsh-tool-prowlarr" "$STACK/dsh-tool-acquisition" \
   "$STACK/dsh-observatory" "$STACK/dsh-agent-herald" "$STACK/dsh-goal-autonomy"
 dsh plugin --profile herald add @xmtp/node-sdk

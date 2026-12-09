@@ -78,7 +78,7 @@ COPY dsh-channel-xmtp/ /opt/stack/dsh-channel-xmtp/
 COPY dsh-storage-synapse/ /opt/stack/dsh-storage-synapse/
 COPY dsh-arkiv/ /opt/stack/dsh-arkiv/
 COPY dsh-erc8004/ /opt/stack/dsh-erc8004/
-COPY dsh-royalty-router/ /opt/stack/dsh-royalty-router/
+COPY dsh-bankr-launch/ /opt/stack/dsh-bankr-launch/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
 COPY dsh-tool-prowlarr/ /opt/stack/dsh-tool-prowlarr/
@@ -101,17 +101,8 @@ RUN git init -q /opt/haven-aol && cd /opt/haven-aol \
     && npm run build && npm prune --omit=dev \
     && npm cache clean --force
 
-# Royalty-router SDK: dsh-royalty-router depends on it via
-# file:../../mint-glue-graduate/sdk, which resolves to /opt/mint-glue-graduate
-# from /opt/stack. Pinned like haven-aol above.
-ARG ROYALTY_REF=5f8b8b79f22e4d10508059c56874ee409d26b581
-RUN git init -q /opt/mint-glue-graduate && cd /opt/mint-glue-graduate \
-    && git remote add origin https://github.com/Haven-hvn/mint-glue-graduate.git \
-    && git fetch -q --depth 1 origin ${ROYALTY_REF} && git checkout -q FETCH_HEAD \
-    && rm -rf .git \
-    && cd sdk && npm ci --no-audit --no-fund --ignore-scripts \
-    && npm run build && npm prune --omit=dev \
-    && npm cache clean --force
+# dsh-bankr-launch depends on @bankr/launch-sdk from npm (pinned in its
+# package.json) — no sibling clone needed, unlike haven-aol above.
 
 # Build the stack in-image (lib/ is dockerignored out of the context, so the
 # profile links would otherwise point at unbuilt sources). Plugin imports
@@ -137,7 +128,7 @@ RUN dsh plugin --profile agent add \
       /opt/stack/dsh-wallet-tools /opt/stack/dsh-treasury \
       /opt/stack/dsh-channel-xmtp /opt/stack/dsh-storage-synapse \
       /opt/stack/dsh-arkiv /opt/stack/dsh-erc8004 \
-      /opt/stack/dsh-royalty-router /opt/stack/dsh-haven-aol \
+      /opt/stack/dsh-bankr-launch /opt/stack/dsh-haven-aol \
       /opt/stack/dsh-persona /opt/stack/dsh-tool-prowlarr \
       /opt/stack/dsh-tool-gazelle \
       /opt/stack/dsh-tool-acquisition /opt/stack/dsh-observatory \

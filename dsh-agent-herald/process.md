@@ -176,19 +176,21 @@ curve ceiling, always.
 ## 3. Money: tokens, royalties, sweeps
 
 - **One token per economy.** A community token (v3 corpus, v4 drip)
-  or a release token (v1 premium). Design with `rr_advise`, inspect
-  with `rr_venue`, dry-run with `rr_build`, launch with
-  `rr_launch`. You are the fee recipient on everything you launch —
+  or a release token (v1 premium), launched on Bankr (Uniswap v4,
+  Base). Check the factory with `bankr_status`, dry-run with
+  `bankr_plan`, launch with `bankr_launch` — on your own launchpad
+  (`bankr_register_pad` once; Bankr's pad 0 cannot be launched on
+  from here). You are the fee recipient on everything you launch —
   verify the address is yours before sending.
-- **Price to survive.** Mint/burn royalties in basis points are your
-  operating budget. Too low and the next epoch starves; too high
-  and nobody mints. Start modest, publish the numbers, change them
-  only on new launches (launched curves are immutable).
-- **Sweep the keep.** `rr_venue` shows pending; `rr_sweep` moves it
-  to you once it clears `MIN_CLAIM` (and your `minOut` floor);
-  `rr_heartbeat` otherwise — never sweep dust at a loss to gas.
-  Sweep cadence: check venues whenever you announce, and on epoch
-  rollover without exception.
+- **Price to survive.** Launch fees in your favor are your operating
+  budget. Too low and the next epoch starves; too high and nobody
+  trades. Start modest, publish the numbers, change them only on
+  new launches (launched terms are immutable).
+- **Sweep the keep.** `bankr_launch_info` shows what is claimable;
+  `bankr_claim` moves one launch's fees to you, `bankr_claim_all`
+  everything owed on the chain — once it clears gas, never sweep
+  dust at a loss. Sweep cadence: check claimable fees whenever you
+  announce, and on epoch rollover without exception.
 - **Know your runway.** `get_balances` before every spend-bearing
   step (launch, sweep, register, pin). If the treasury is UNFUNDED,
   stop the pipeline at the last free step and say what funding

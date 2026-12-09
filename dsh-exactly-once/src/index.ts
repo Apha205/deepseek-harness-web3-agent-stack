@@ -52,9 +52,10 @@ export const DEFAULT_WRITES: readonly string[] = [
   'arkiv_create_entities',
   'arkiv_update_entity',
   'erc8004_register',
-  'rr_launch',
-  'rr_sweep',
-  'rr_heartbeat',
+  'bankr_launch',
+  'bankr_register_pad',
+  'bankr_claim',
+  'bankr_claim_all',
   'aol_decrypt',
 ]
 

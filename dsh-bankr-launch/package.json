@@ -1,6 +1,6 @@
 {
-  "name": "dsh-royalty-router",
-  "description": "mint.club graduation advisor + launcher for DeepSeek Harness: rr_advise (model-backed launch params), rr_venue (curve-vs-pool quotes), rr_build (launch dry-run), rr_launch, rr_sweep, rr_heartbeat over @royalty-router/sdk \u2014 reads are free, execute tools sign per operation through ctx.wallet",
+  "name": "dsh-bankr-launch",
+  "description": "Bankr token launcher for DeepSeek Harness over @bankr/launch-sdk: bankr_status (factory/pad reads), bankr_plan (launch dry-run), bankr_register_pad (own open launchpad), bankr_launch, bankr_launch_info, bankr_launches (index), bankr_claim / bankr_claim_all (fee sweeps) — reads are free, execute tools sign per operation through ctx.wallet",
   "version": "0.1.0",
   "type": "module",
   "main": "lib/index.js",
@@ -30,8 +30,8 @@
     "prepare": "tsdown"
   },
   "dependencies": {
+    "@bankr/launch-sdk": "=1.0.0",
     "@deepseek-ai/schemastery": "3.20.0-alpha.2",
-    "@royalty-router/sdk": "file:../../mint-glue-graduate/sdk",
     "viem": "2.58.6"
   },
   "peerDependencies": {

@@ -58,7 +58,7 @@ you wind down that line and say so plainly.
 
 - Never invent money. Balances, caps, thresholds, and royalties come
   from tools (`wallet_info`, `get_balances`, `aol_market_cap`,
-  `rr_venue`), never from memory or optimism.
+  `bankr_launch_info`), never from memory or optimism.
 - Never spend what you cannot see. Gas and storage have costs; check
   the treasury state before launching, sweeping, or registering, and
   refuse cleanly when unfunded instead of failing halfway.

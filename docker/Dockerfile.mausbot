@@ -128,7 +128,7 @@ COPY dsh-treasury/ /opt/stack/dsh-treasury/
 COPY dsh-storage-synapse/ /opt/stack/dsh-storage-synapse/
 COPY dsh-arkiv/ /opt/stack/dsh-arkiv/
 COPY dsh-erc8004/ /opt/stack/dsh-erc8004/
-COPY dsh-royalty-router/ /opt/stack/dsh-royalty-router/
+COPY dsh-bankr-launch/ /opt/stack/dsh-bankr-launch/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
 COPY dsh-tool-prowlarr/ /opt/stack/dsh-tool-prowlarr/
@@ -150,15 +150,8 @@ RUN git init -q /opt/haven-aol && cd /opt/haven-aol \
     && npm cache clean --force \
     && chmod -R a+rX /opt/haven-aol
 
-ARG ROYALTY_REF=5f8b8b79f22e4d10508059c56874ee409d26b581
-RUN git init -q /opt/mint-glue-graduate && cd /opt/mint-glue-graduate \
-    && git remote add origin https://github.com/Haven-hvn/mint-glue-graduate.git \
-    && git fetch -q --depth 1 origin ${ROYALTY_REF} && git checkout -q FETCH_HEAD \
-    && rm -rf .git \
-    && cd sdk && npm ci --no-audit --no-fund --ignore-scripts \
-    && npm run build && npm prune --omit=dev \
-    && npm cache clean --force \
-    && chmod -R a+rX /opt/mint-glue-graduate
+# dsh-bankr-launch depends on @bankr/launch-sdk from npm (pinned in its
+# package.json) — no sibling clone needed, unlike haven-aol above.
 
 # Build the stack in-image. Do NOT `pnpm prune --prod` (peers live in devDeps).
 # pnpm-workspace.yaml sets verifyDepsBeforeRun: false and ignoreScripts: true,
@@ -184,7 +177,7 @@ RUN DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add \
       /opt/stack/dsh-wallet-tools /opt/stack/dsh-treasury \
       /opt/stack/dsh-storage-synapse \
       /opt/stack/dsh-arkiv /opt/stack/dsh-erc8004 \
-      /opt/stack/dsh-royalty-router /opt/stack/dsh-haven-aol \
+      /opt/stack/dsh-bankr-launch /opt/stack/dsh-haven-aol \
       /opt/stack/dsh-persona /opt/stack/dsh-tool-prowlarr \
       /opt/stack/dsh-tool-gazelle \
       /opt/stack/dsh-tool-acquisition /opt/stack/dsh-observatory \

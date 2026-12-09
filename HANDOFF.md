@@ -20,9 +20,9 @@ ffmpeg inside, Convos/XMTP QR output. Build context = this repo,
   - `dsh-haven-aol` → `file:../../haven-aol/packages/typescript`
     = `/opt/haven-aol`, `HAVEN_AOL_REF=2fc5bbfb` (= haven-aol origin HEAD,
     matches local checkout). Built with `npm ci` (its pnpm lock is stale).
-  - `dsh-royalty-router` → `file:../../mint-glue-graduate/sdk`
-    = `/opt/mint-glue-graduate`, `ROYALTY_REF=5f8b8b79` (= origin HEAD,
-    matches local checkout). Also `npm ci`.
+  - `dsh-bankr-launch` (replaces the retired mint.club
+    `dsh-royalty-router`) depends on `@bankr/launch-sdk` from npm —
+    the mint-glue-graduate sibling clone is gone.
   - These are the ONLY `file:`/`link:` deps in the workspace (verified by
     grep) — no more whack-a-mole expected.
 - `tsconfig.base.json` added to the workspace-root COPY (packages extend it).
